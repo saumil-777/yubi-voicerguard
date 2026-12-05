@@ -1,19 +1,70 @@
 from __future__ import annotations
+
 from collections import Counter
+
 from .models import EvaluationResult
 
+
 def summarize(results: list[EvaluationResult]) -> dict:
-    statuses = Counter(r.status for r in results)
-    severities = Counter(v.severity for r in results for v in r.violations)
-    latencies = sorted(r.duration_ms for r in results)
+    records_total = len(results)
+    unique_calls = 0
+    duplicates = 0
+    conflicts = 0
+    invalid = 0
+    errors = 0
+    conflict_call_ids: list[str] = []
+    seen_conflict_ids: set[str] = set()
+
+    unique_statuses: Counter[str] = Counter()
+    severities: Counter[str] = Counter()
+    fresh_latencies: list[float] = []
+
+    for r in results:
+        if r.status == "invalid":
+            invalid += 1
+        elif r.status == "error":
+            errors += 1
+        elif r.status == "conflict":
+            conflicts += 1
+            if r.call_id is not None and r.call_id not in seen_conflict_ids:
+                seen_conflict_ids.add(r.call_id)
+                conflict_call_ids.append(r.call_id)
+        elif r.duplicate_of is not None:
+            duplicates += 1
+        else:
+            unique_calls += 1
+            unique_statuses[r.status] += 1
+            fresh_latencies.append(r.duration_ms)
+            for v in r.violations:
+                severities[v.severity] += 1
+
+    latencies = sorted(fresh_latencies)
+
     def percentile(p: float) -> float:
-        if not latencies: return 0.0
-        return latencies[min(len(latencies)-1, int((len(latencies)-1)*p))]
-    total = len(results)
+        if not latencies:
+            return 0.0
+        return latencies[min(len(latencies) - 1, int((len(latencies) - 1) * p))]
+
+    pass_count = unique_statuses["pass"]
     return {
-        "total_calls": total,
-        "pass": statuses["pass"], "review": statuses["review"], "fail": statuses["fail"],
-        "violation_count": sum(severities.values()), "severity_counts": dict(severities),
-        "compliance_rate": round(statuses["pass"] / total, 4) if total else 0.0,
-        "latency_ms": {"p50": round(percentile(.50), 4), "p95": round(percentile(.95), 4), "p99": round(percentile(.99), 4)},
+        "records_total": records_total,
+        "total_calls": records_total,
+        "unique_calls": unique_calls,
+        "duplicates": duplicates,
+        "conflicts": conflicts,
+        "invalid": invalid,
+        "invalid_records": invalid,
+        "errors": errors,
+        "pass": pass_count,
+        "review": unique_statuses["review"],
+        "fail": unique_statuses["fail"],
+        "violation_count": sum(severities.values()),
+        "severity_counts": dict(severities),
+        "compliance_rate": round(pass_count / unique_calls, 4) if unique_calls else 0.0,
+        "conflict_call_ids": conflict_call_ids,
+        "latency_ms": {
+            "p50": round(percentile(0.50), 4),
+            "p95": round(percentile(0.95), 4),
+            "p99": round(percentile(0.99), 4),
+        },
     }

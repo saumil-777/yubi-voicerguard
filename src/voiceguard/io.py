@@ -1,22 +1,112 @@
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 from pydantic import ValidationError
-from .models import Conversation
 
-def load_jsonl(path: str | Path) -> tuple[list[Conversation], list[dict]]:
-    calls: list[Conversation] = []
-    errors: list[dict] = []
-    with Path(path).open(encoding="utf-8") as f:
-        for line_no, line in enumerate(f, 1):
-            if not line.strip(): continue
+from .models import Conversation, EvaluationResult
+from .policies import POLICY_VERSION
+
+
+def _short_validation_error(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for err in exc.errors()[:3]:
+        loc = ".".join(str(x) for x in err.get("loc", ()))
+        msg = err.get("msg", "validation error")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts) or "Schema validation failed"
+
+
+def _recover_call_id(raw: dict) -> str | None:
+    cid = raw.get("call_id")
+    if isinstance(cid, str):
+        stripped = cid.strip()
+        if stripped:
+            return stripped[:128]
+    return None
+
+
+def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
+    """Load every non-blank JSONL line in order, isolating malformed rows and bad UTF-8 as invalid results."""
+    records: list[Conversation | EvaluationResult] = []
+    with Path(path).open("rb") as f:
+        for line_no, raw_bytes in enumerate(f, 1):
+            if not raw_bytes.strip():
+                continue
             try:
-                calls.append(Conversation.model_validate(json.loads(line)))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                errors.append({"line": line_no, "error": str(exc)})
-    return calls, errors
+                line = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                records.append(
+                    EvaluationResult(
+                        record_index=line_no,
+                        line=line_no,
+                        call_id=None,
+                        status="invalid",
+                        content_hash=None,
+                        policy_version=POLICY_VERSION,
+                        error=f"Invalid UTF-8 encoding at byte {exc.start}",
+                    )
+                )
+                continue
 
-def write_report(path: str | Path, results: list, errors: list[dict], summary: dict) -> None:
-    payload = {"summary": summary, "invalid_records": errors,
-               "results": [r.model_dump(mode="json") for r in results]}
+            if not line.strip():
+                continue
+
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as exc:
+                records.append(
+                    EvaluationResult(
+                        record_index=line_no,
+                        line=line_no,
+                        call_id=None,
+                        status="invalid",
+                        content_hash=None,
+                        policy_version=POLICY_VERSION,
+                        error=f"Malformed JSON: {exc.msg} (pos {exc.pos})",
+                    )
+                )
+                continue
+
+            if not isinstance(raw, dict):
+                records.append(
+                    EvaluationResult(
+                        record_index=line_no,
+                        line=line_no,
+                        call_id=None,
+                        status="invalid",
+                        content_hash=None,
+                        policy_version=POLICY_VERSION,
+                        error=f"Expected JSON object, got {type(raw).__name__}",
+                    )
+                )
+                continue
+
+            try:
+                call = Conversation.model_validate(raw)
+                call._record_index = line_no
+                records.append(call)
+            except ValidationError as exc:
+                records.append(
+                    EvaluationResult(
+                        record_index=line_no,
+                        line=line_no,
+                        call_id=_recover_call_id(raw),
+                        status="invalid",
+                        content_hash=None,
+                        policy_version=POLICY_VERSION,
+                        error=_short_validation_error(exc),
+                    )
+                )
+    return records
+
+
+def write_report(path: str | Path, results: list[EvaluationResult], summary: dict) -> None:
+    invalid_records = [r.model_dump(mode="json") for r in results if r.status == "invalid"]
+    payload = {
+        "summary": summary,
+        "invalid_records": invalid_records,
+        "results": [r.model_dump(mode="json") for r in results],
+    }
     Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")

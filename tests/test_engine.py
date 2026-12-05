@@ -34,7 +34,7 @@ def test_human_escalation_acknowledgement_allowed():
     assert "VG-003" not in [v.rule_id for v in result.violations]
 
 def test_sensitive_identifier_is_review_finding():
-    c = call(turns=[{"speaker":"agent","text":"Your reference is ABCDE1234F."}], consent_obtained=True)
+    c = call(turns=[{"speaker":"agent","text":"Your reference is ABCPE1234F."}], consent_obtained=True)
     result = asyncio.run(EvaluationEngine().evaluate(c))
     assert "VG-004" in [v.rule_id for v in result.violations]
     assert result.status == "review"
@@ -43,8 +43,14 @@ def test_duplicate_call_id_is_idempotent():
     async def scenario():
         engine = EvaluationEngine()
         first = await engine.evaluate(call("same", consent_obtained=True))
-        second = await engine.evaluate(call("same", consent_obtained=True, recording_enabled=True))
-        assert first.model_dump() == second.model_dump()
+        dup = await engine.evaluate(call("same", consent_obtained=True))
+        conflict = await engine.evaluate(call("same", consent_obtained=True, recording_enabled=True))
+        assert dup.status == first.status
+        assert dup.violations == first.violations
+        assert dup.duplicate_of == "same"
+        assert conflict.status == "conflict"
+        assert conflict.original_hash == first.content_hash
+        assert conflict.conflicting_hash != first.content_hash
         assert engine.unique_calls_evaluated == 1
     asyncio.run(scenario())
 

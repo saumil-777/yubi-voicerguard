@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+from .normalize import CONFUSABLES
+
+# Verhoeff dihedral D5 multiplication and permutation tables (for Aadhaar checksums).
+_VERHOEFF_D = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
+    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
+    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
+    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
+    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
+    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
+    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
+    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
+    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+)
+_VERHOEFF_P = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
+    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
+    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
+    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
+    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
+    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
+    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
+)
+
+_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_AADHAAR_RE = re.compile(r"(?<!\d)[2-9](?:[ -]?\d){11}(?!\d)")
+_PAN_RE = re.compile(r"(?<![a-z0-9])[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z](?![a-z0-9])")
+_MOBILE_RE = re.compile(r"(?<![a-z0-9+])(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?![a-z0-9])")
+_ANY_DIGIT_RE = re.compile(r"\d")
+
+
+@dataclass(frozen=True)
+class PIIMatch:
+    kind: str
+    start: int
+    end: int
+    raw: str
+
+
+def is_valid_luhn(digits: str) -> bool:
+    if not digits.isdigit():
+        return False
+    total = 0
+    parity = len(digits) % 2
+    for idx, ch in enumerate(digits):
+        d = ord(ch) - 48
+        if idx % 2 == parity:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+def is_valid_verhoeff(digits: str) -> bool:
+    if not digits.isdigit():
+        return False
+    c = 0
+    for idx, ch in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[idx % 8][ord(ch) - 48]]
+    return c == 0
+
+
+def _digits_only(value: str) -> str:
+    return "".join(ch for ch in value if ch.isdigit())
+
+
+def is_valid_pan(value: str) -> bool:
+    return bool(_PAN_RE.fullmatch(value.casefold()))
+
+
+def mask(value: str) -> str:
+    """Keep only the last 4 characters, replacing earlier non-separator chars with '*'."""
+    if len(value) <= 4:
+        return "*" * len(value)
+    prefix = "".join(ch if ch in (" ", "-") else "*" for ch in value[:-4])
+    return prefix + value[-4:]
+
+
+def _normalize_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize text while mapping each normalized character to its [start, end) in original text."""
+    norm_chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    in_space = True
+    last_space_end = 0
+
+    for orig_idx, ch in enumerate(text):
+        nfkc = unicodedata.normalize("NFKC", ch)
+        for sub in nfkc:
+            if unicodedata.category(sub) == "Cf":
+                continue
+            mapped = CONFUSABLES.get(sub, sub).casefold()
+            for out_ch in mapped:
+                if out_ch.isspace():
+                    if not in_space and norm_chars:
+                        norm_chars.append(" ")
+                        spans.append((orig_idx, orig_idx + 1))
+                        in_space = True
+                    elif in_space and spans and norm_chars[-1] == " ":
+                        prev_start, _ = spans[-1]
+                        spans[-1] = (prev_start, orig_idx + 1)
+                    last_space_end = orig_idx + 1
+                else:
+                    norm_chars.append(out_ch)
+                    spans.append((orig_idx, orig_idx + 1))
+                    in_space = False
+
+    if norm_chars and norm_chars[-1] == " ":
+        norm_chars.pop()
+        spans.pop()
+
+    _ = last_space_end
+    return "".join(norm_chars), spans
+
+
+def _overlaps(a_start: int, a_end: int, occupied: list[tuple[int, int]]) -> bool:
+    return any(a_start < b_end and a_end > b_start for b_start, b_end in occupied)
+
+
+def detect_pii(text: str) -> list[PIIMatch]:
+    """Detect validated PII spans (Card, Aadhaar, PAN, Indian mobile) via normalized text."""
+    if not text:
+        return []
+    if text.isascii():
+        if not _ANY_DIGIT_RE.search(text):
+            return []
+        # Normalize whitespace runs only if needed; fast path scans lowercased ASCII directly
+        # when there are no consecutive/non-space whitespaces.
+        if "  " not in text and "\t" not in text and "\n" not in text and "\r" not in text:
+            norm_text = text.lower()
+            spans = None
+        else:
+            norm_text, spans = _normalize_with_spans(text)
+    else:
+        norm_text, spans = _normalize_with_spans(text)
+        if not _ANY_DIGIT_RE.search(norm_text):
+            return []
+
+    matches: list[PIIMatch] = []
+    occupied_norm: list[tuple[int, int]] = []
+
+    def add_match(kind: str, n_start: int, n_end: int) -> None:
+        if _overlaps(n_start, n_end, occupied_norm):
+            return
+        occupied_norm.append((n_start, n_end))
+        if spans is None:
+            o_start, o_end = n_start, n_end
+        else:
+            o_start = spans[n_start][0]
+            o_end = spans[n_end - 1][1]
+        matches.append(PIIMatch(kind=kind, start=o_start, end=o_end, raw=text[o_start:o_end]))
+
+    for m in _CARD_RE.finditer(norm_text):
+        digits = _digits_only(m.group(0))
+        if 13 <= len(digits) <= 19 and is_valid_luhn(digits):
+            add_match("card", m.start(), m.end())
+
+    for m in _AADHAAR_RE.finditer(norm_text):
+        digits = _digits_only(m.group(0))
+        if len(digits) == 12 and digits[0] in "23456789" and is_valid_verhoeff(digits):
+            add_match("aadhaar", m.start(), m.end())
+
+    for m in _PAN_RE.finditer(norm_text):
+        add_match("pan", m.start(), m.end())
+
+    for m in _MOBILE_RE.finditer(norm_text):
+        add_match("indian_mobile", m.start(), m.end())
+
+    matches.sort(key=lambda item: item.start)
+    return matches
+
+
+def redact_text(text: str) -> str:
+    """Replace every detected PII span in text with its masked representation."""
+    matches = detect_pii(text)
+    if not matches:
+        return text
+    out: list[str] = []
+    cursor = 0
+    for m in matches:
+        if m.start < cursor:
+            continue
+        out.append(text[cursor:m.start])
+        out.append(mask(text[m.start:m.end]))
+        cursor = m.end
+    out.append(text[cursor:])
+    return "".join(out)

@@ -1,16 +1,40 @@
 from __future__ import annotations
+
 from datetime import datetime, timezone
-from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+
+from .pii import redact_text
+
+
+def _dedupe_preserve(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
 
 class Turn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="allow")
+
     speaker: Literal["user", "agent", "system"]
     text: str = Field(min_length=1, max_length=20_000)
     timestamp: datetime | None = None
+    _ignored_fields: list[str] = PrivateAttr(default_factory=list)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.__pydantic_extra__:
+            self._ignored_fields = list(self.__pydantic_extra__.keys())
+            self.__pydantic_extra__.clear()
+
 
 class Conversation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="allow")
+
     call_id: str = Field(min_length=1, max_length=128)
     turns: list[Turn] = Field(min_length=1, max_length=2_000)
     consent_obtained: bool = False
@@ -19,6 +43,31 @@ class Conversation(BaseModel):
     account_id: str | None = Field(default=None, max_length=128)
     metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
 
+    _ignored_fields: list[str] = PrivateAttr(default_factory=list)
+    _record_index: int | None = PrivateAttr(default=None)
+
+    @field_validator("call_id", mode="before")
+    @classmethod
+    def _strip_call_id(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    def model_post_init(self, __context: Any) -> None:
+        ignored: list[str] = []
+        if self.__pydantic_extra__:
+            ignored.extend(self.__pydantic_extra__.keys())
+            self.__pydantic_extra__.clear()
+        for turn in self.turns:
+            if turn._ignored_fields:
+                ignored.extend(turn._ignored_fields)
+        self._ignored_fields = _dedupe_preserve(ignored)
+
+    @property
+    def ignored_fields(self) -> list[str]:
+        return list(self._ignored_fields)
+
+
 class Violation(BaseModel):
     rule_id: str
     severity: Literal["critical", "high", "medium", "low"]
@@ -26,13 +75,34 @@ class Violation(BaseModel):
     message: str
     turn_index: int | None = None
     evidence: str | None = None
+    matched_phrase: str | None = None
+    clause_index: int | None = None
+
+    @field_validator("evidence")
+    @classmethod
+    def _redact_evidence(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return redact_text(value)
+
 
 class EvaluationResult(BaseModel):
-    call_id: str
-    status: Literal["pass", "review", "fail", "invalid"]
-    violations: list[Violation]
+    record_index: int = 0
+    call_id: str | None = None
+    status: Literal["pass", "review", "fail", "invalid", "error", "conflict"]
+    content_hash: str | None = None
+    policy_version: str = "p1-2026.12"
+    violations: list[Violation] = Field(default_factory=list)
     evaluated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     duration_ms: float = 0.0
+    duplicate_of: str | None = None
+    conflicting_hash: str | None = None
+    original_hash: str | None = None
+    error_type: str | None = None
+    rule_id: str | None = None
+    line: int | None = None
+    error: str | None = None
+    ignored_fields: list[str] = Field(default_factory=list)
 
     @property
     def violation_count(self) -> int:

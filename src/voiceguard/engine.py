@@ -1,41 +1,174 @@
 from __future__ import annotations
+
 import asyncio
+import logging
 import time
 from collections.abc import Iterable
+
+from .hashing import content_hash
 from .models import Conversation, EvaluationResult
-from .policies import evaluate_policies
+from .policies import POLICY_VERSION, evaluate_policies
+
+logger = logging.getLogger("voiceguard")
+
 
 class EvaluationEngine:
-    """Deterministic evaluator with idempotency and bounded batch concurrency."""
+    """Deterministic evaluator with content-hash idempotency, conflict detection, and bounded concurrency."""
+
     def __init__(self) -> None:
-        self._seen: dict[str, EvaluationResult] = {}
+        self._seen: dict[str, tuple[str, EvaluationResult]] = {}
         self._lock = asyncio.Lock()
 
-    async def evaluate(self, call: Conversation) -> EvaluationResult:
-        async with self._lock:
-            cached = self._seen.get(call.call_id)
-            if cached is not None:
-                return cached.model_copy(deep=True)
-        started = time.perf_counter()
-        violations = evaluate_policies(call)
-        critical = any(v.severity == "critical" for v in violations)
-        high = any(v.severity == "high" for v in violations)
-        status = "fail" if critical else ("review" if high or violations else "pass")
-        result = EvaluationResult(call_id=call.call_id, status=status, violations=violations,
-                                  duration_ms=(time.perf_counter() - started) * 1000)
-        async with self._lock:
-            # First completed evaluation wins; repeated call IDs are idempotent.
-            result = self._seen.setdefault(call.call_id, result)
-            return result.model_copy(deep=True)
+    def _clone_result(
+        self,
+        source: EvaluationResult,
+        *,
+        rec_idx: int | None = None,
+        duplicate_of: str | None = None,
+        ignored_fields: list[str] | None = None,
+    ) -> EvaluationResult:
+        """Create an isolated EvaluationResult copy without generic copy.deepcopy overhead."""
+        updates: dict[str, object] = {
+            "violations": [v.model_copy() for v in source.violations] if source.violations else [],
+            "ignored_fields": list(ignored_fields if ignored_fields is not None else source.ignored_fields),
+        }
+        if rec_idx is not None:
+            updates["record_index"] = rec_idx
+        if duplicate_of is not None:
+            updates["duplicate_of"] = duplicate_of
+        return source.model_copy(update=updates)
 
-    async def evaluate_batch(self, calls: Iterable[Conversation], concurrency: int = 64) -> list[EvaluationResult]:
+    def _duplicate_result(
+        self, cached: EvaluationResult, rec_idx: int, ignored_fields: list[str]
+    ) -> EvaluationResult:
+        return self._clone_result(
+            cached,
+            rec_idx=rec_idx,
+            duplicate_of=cached.call_id,
+            ignored_fields=ignored_fields,
+        )
+
+    def _conflict_result(
+        self,
+        call: Conversation,
+        rec_idx: int,
+        chash: str,
+        orig_hash: str,
+        started: float,
+    ) -> EvaluationResult:
+        return EvaluationResult(
+            record_index=rec_idx,
+            call_id=call.call_id,
+            status="conflict",
+            content_hash=chash,
+            policy_version=POLICY_VERSION,
+            violations=[],
+            duration_ms=(time.perf_counter() - started) * 1000,
+            conflicting_hash=chash,
+            original_hash=orig_hash,
+            ignored_fields=list(call.ignored_fields),
+        )
+
+    async def evaluate(self, call: Conversation, record_index: int | None = None) -> EvaluationResult:
+        rec_idx = (
+            record_index
+            if record_index is not None
+            else (call._record_index if call._record_index is not None else 1)
+        )
+        started = time.perf_counter()
+        try:
+            chash = content_hash(call)
+        except Exception as exc:
+            err_type = type(exc).__name__
+            logger.error(
+                "Hashing failed for call_id=%s record_index=%s error_type=%s",
+                call.call_id,
+                rec_idx,
+                err_type,
+            )
+            return EvaluationResult(
+                record_index=rec_idx,
+                call_id=call.call_id,
+                status="error",
+                content_hash=None,
+                policy_version=POLICY_VERSION,
+                violations=[],
+                duration_ms=(time.perf_counter() - started) * 1000,
+                error_type=err_type,
+                ignored_fields=list(call.ignored_fields),
+            )
+
+        async with self._lock:
+            existing = self._seen.get(call.call_id)
+            if existing is not None:
+                orig_hash, cached = existing
+                if orig_hash == chash:
+                    return self._duplicate_result(cached, rec_idx, call.ignored_fields)
+                return self._conflict_result(call, rec_idx, chash, orig_hash, started)
+
+        try:
+            violations = evaluate_policies(call)
+        except Exception as exc:
+            err_type = type(exc).__name__
+            err_rule = getattr(exc, "rule_id", None)
+            logger.error(
+                "Evaluation failed for call_id=%s record_index=%s error_type=%s rule_id=%s",
+                call.call_id,
+                rec_idx,
+                err_type,
+                err_rule,
+            )
+            return EvaluationResult(
+                record_index=rec_idx,
+                call_id=call.call_id,
+                status="error",
+                content_hash=chash,
+                policy_version=POLICY_VERSION,
+                violations=[],
+                duration_ms=(time.perf_counter() - started) * 1000,
+                error_type=err_type,
+                rule_id=err_rule if isinstance(err_rule, str) else None,
+                ignored_fields=list(call.ignored_fields),
+            )
+
+        critical = any(v.severity == "critical" for v in violations)
+        status = "fail" if critical else ("review" if violations else "pass")
+        result = EvaluationResult(
+            record_index=rec_idx,
+            call_id=call.call_id,
+            status=status,
+            content_hash=chash,
+            policy_version=POLICY_VERSION,
+            violations=violations,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            ignored_fields=list(call.ignored_fields),
+        )
+        async with self._lock:
+            existing = self._seen.get(call.call_id)
+            if existing is not None:
+                orig_hash, cached = existing
+                if orig_hash == chash:
+                    return self._duplicate_result(cached, rec_idx, call.ignored_fields)
+                return self._conflict_result(call, rec_idx, chash, orig_hash, started)
+            # Store an isolated snapshot so caller mutations cannot corrupt the cache.
+            self._seen[call.call_id] = (chash, self._clone_result(result))
+            return result
+
+    async def evaluate_batch(
+        self, calls: Iterable[Conversation | EvaluationResult], concurrency: int = 64
+    ) -> list[EvaluationResult]:
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
         semaphore = asyncio.Semaphore(concurrency)
-        async def bounded(call: Conversation) -> EvaluationResult:
+
+        async def bounded(idx: int, item: Conversation | EvaluationResult) -> EvaluationResult:
+            if isinstance(item, EvaluationResult):
+                return item
+            rec_idx = item._record_index if item._record_index is not None else idx
             async with semaphore:
-                return await self.evaluate(call)
-        return await asyncio.gather(*(bounded(call) for call in calls))
+                return await self.evaluate(item, record_index=rec_idx)
+
+        return await asyncio.gather(*(bounded(idx, item) for idx, item in enumerate(calls, 1)))
 
     @property
     def unique_calls_evaluated(self) -> int:
