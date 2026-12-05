@@ -1,0 +1,31 @@
+{
+  "benchmark": "synthetic deterministic evaluator; 100000 conversations",
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux 6.18.64 x86-64",
+    "logical_cpus": 5,
+    "ram_gib": 5.81,
+    "concurrency": 64
+  },
+  "methodology": "Generate JSONL using benchmarks/generate_workload.py; run voiceguard CLI; throughput uses wall-clock batch duration; per-call latency is evaluator duration, excluding input parsing, ASR, telephony, network, and LLM inference.",
+  "summary": {
+    "total_calls": 100000,
+    "pass": 95000,
+    "review": 4000,
+    "fail": 1000,
+    "violation_count": 6000,
+    "severity_counts": {
+      "critical": 1000,
+      "high": 5000
+    },
+    "compliance_rate": 0.95,
+    "latency_ms": {
+      "p50": 0.009,
+      "p95": 0.0097,
+      "p99": 0.0256
+    },
+    "wall_time_seconds": 4.8703,
+    "throughput_calls_per_second": 20532.49,
+    "invalid_records": 0
+  }
+}

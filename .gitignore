@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+report.json
+data/benchmark_calls.jsonl
+*.egg-info/
