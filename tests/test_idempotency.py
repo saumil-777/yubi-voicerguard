@@ -51,7 +51,7 @@ def test_e1_duplicate_batch_counted_once():
     assert summary["unique_calls"] == 1
     assert summary["duplicates"] == 2
     assert summary["fail"] == 1
-    assert summary["violation_count"] == 1
+    assert summary["violation_count"] == 2  # VG-001 + VG-008 (no disclosure)
 
 
 def test_e2_conflicting_resubmission_never_passes():
@@ -190,7 +190,7 @@ def test_h2_conflict_preserves_violations_and_counts_critical_findings():
     assert summary["conflicts"] == 1
     assert summary["critical_findings"] == 1
     assert summary["severity_counts"].get("critical") == 1
-    assert summary["conflict_violation_count"] == 2
+    assert summary["conflict_violation_count"] == 3  # VG-001 + VG-002 + VG-008
     assert summary["records_total"] == (
         summary["unique_calls"]
         + summary["duplicates"]

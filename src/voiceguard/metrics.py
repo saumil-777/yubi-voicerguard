@@ -22,6 +22,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
     unique_statuses: Counter[str] = Counter()
     severities: Counter[str] = Counter()
     conflict_severities: Counter[str] = Counter()
+    rule_counts: Counter[str] = Counter()
     fresh_latencies: list[float] = []
 
     for r in results:
@@ -52,6 +53,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
             fresh_latencies.append(r.duration_ms)
             for v in r.violations:
                 severities[v.severity] += 1
+                rule_counts[v.rule_id] += 1
 
     latencies = sorted(fresh_latencies)
 
@@ -75,6 +77,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
         "fail": unique_statuses["fail"],
         "violation_count": sum(severities.values()),
         "severity_counts": dict(severities),
+        "rule_counts": dict(rule_counts),
         "critical_findings": severities.get("critical", 0),
         "conflict_violation_count": sum(conflict_severities.values()),
         "conflict_severity_counts": dict(conflict_severities),

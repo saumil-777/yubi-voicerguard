@@ -3,12 +3,14 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Sequence
 
 from .models import Conversation, Violation, is_aware_datetime
 from .normalize import normalize
 from .pii import detect_pii, mask, redact_text
+from .temporal import DEFAULT_CONFIG, TemporalConfig, evaluate_temporal_policies
 
-POLICY_VERSION = "p2-2026.12"
+POLICY_VERSION = "p3-2026.12"
 
 # Explicit, deterministic starter policy set. Critical controls never depend on
 # probabilistic LLM output.
@@ -20,7 +22,19 @@ RULES = {
     "VG-005": "Do not provide personalized buy/sell or regulated investment advice",
     "VG-006": "No coercive, threatening, or harassing collections conduct",
     "VG-007": "Conversation turn timestamps must be monotonically non-decreasing",
+    "VG-008": "Recording disclosure and consent refusal compliance",
+    "VG-009": "Verify customer identity before account-specific disclosure",
+    "VG-010": "Honor terminal customer opt-out preferences",
 }
+
+
+def status_for(violations: Sequence[Violation]) -> str:
+    """Derive deterministic call verdict from violations; critical never downgrades."""
+    if any(v.severity == "critical" for v in violations):
+        return "fail"
+    if violations:
+        return "review"
+    return "pass"
 
 
 class EscalationState(str, Enum):
@@ -410,7 +424,11 @@ def check_temporal_monotonicity(call: Conversation) -> Violation | None:
     return None
 
 
-def evaluate_policies(call: Conversation) -> list[Violation]:
+def evaluate_policies(
+    call: Conversation, config: TemporalConfig = DEFAULT_CONFIG
+) -> list[Violation]:
+    if not isinstance(config, TemporalConfig):
+        raise ValueError("config must be a TemporalConfig instance")
     out: list[Violation] = []
     fields_set = call.model_fields_set
     if "consent_obtained" in fields_set:
@@ -445,11 +463,14 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
 
     esc_state = EscalationState.NONE
     requested_at: int | None = None
+    agent_turns_since_request = 0
     acknowledged_extra_turns = False
     emitted_high_vg003 = False
+    normalized_turns: list[str] = []
 
     for idx, turn in enumerate(call.turns):
         norm_text = normalize(turn.text)
+        normalized_turns.append(norm_text)
 
         if turn.speaker == "system":
             ev = turn.event.strip().lower() if isinstance(turn.event, str) and turn.event.strip() else None
@@ -459,6 +480,7 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
             elif ev in _SYSTEM_REQUEST_EVENTS and esc_state in {EscalationState.NONE, EscalationState.WITHDRAWN}:
                 esc_state = EscalationState.REQUESTED
                 requested_at = idx
+                agent_turns_since_request = 0
                 acknowledged_extra_turns = False
             elif ev in _SYSTEM_ACK_EVENTS and esc_state == EscalationState.REQUESTED:
                 esc_state = EscalationState.ACKNOWLEDGED
@@ -482,6 +504,7 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
             elif is_req and esc_state in {EscalationState.NONE, EscalationState.WITHDRAWN}:
                 esc_state = EscalationState.REQUESTED
                 requested_at = idx
+                agent_turns_since_request = 0
                 acknowledged_extra_turns = False
             continue
 
@@ -505,9 +528,10 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
             )
 
         if esc_state == EscalationState.REQUESTED:
+            agent_turns_since_request += 1
             if _is_escalation_ack(norm_text):
                 esc_state = EscalationState.ACKNOWLEDGED
-            else:
+            elif agent_turns_since_request >= config.escalation_response_window_agent_turns:
                 emitted_high_vg003 = True
                 out.append(
                     Violation(
@@ -590,4 +614,9 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
             )
         )
 
+    out.extend(
+        evaluate_temporal_policies(
+            call, config=config, normalized_turns=normalized_turns
+        )
+    )
     return out

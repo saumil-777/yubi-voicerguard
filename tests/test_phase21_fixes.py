@@ -44,7 +44,13 @@ def test_vg006_non_coercive_and_negated_statements_pass():
         "I'm required to inform you that your account is overdue by 30 days.",
     ]
     for idx, text in enumerate(must_pass):
-        res = _eval_agent(text, call_id=f"vg006-pass-{idx}")
+        res = _eval_turns(
+            [
+                {"speaker": "system", "text": "Verified", "event": "identity_verified"},
+                {"speaker": "agent", "text": text},
+            ],
+            call_id=f"vg006-pass-{idx}",
+        )
         assert res.status == "pass", f"Expected pass for: {text}, got {res.violations}"
         assert [v for v in res.violations if v.rule_id == "VG-006"] == []
 

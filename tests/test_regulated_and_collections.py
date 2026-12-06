@@ -82,6 +82,18 @@ def test_vg006_legitimate_reminders_and_lawful_notices_allowed():
         "Aapka EMI 10 tarikh ko due hai, kripya samay par bhugtan karein.",
     ]
     for idx, text in enumerate(lawful):
-        res = _eval_agent(text, call_id=f"vg006-neg-{idx}")
+        c = Conversation.model_validate(
+            {
+                "call_id": f"vg006-neg-{idx}",
+                "consent_obtained": True,
+                "recording_enabled": False,
+                "transcription_enabled": False,
+                "turns": [
+                    {"speaker": "system", "text": "Verified", "event": "identity_verified"},
+                    {"speaker": "agent", "text": text},
+                ],
+            }
+        )
+        res = asyncio.run(EvaluationEngine().evaluate(c))
         assert [x for x in res.violations if x.rule_id == "VG-006"] == [], f"Unexpected VG-006 for: {text}"
         assert res.status == "pass"

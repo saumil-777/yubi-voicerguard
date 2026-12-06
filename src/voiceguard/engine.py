@@ -8,7 +8,8 @@ from collections.abc import Iterable
 from .hashing import content_hash
 from .models import Conversation, EvaluationResult, Violation, is_aware_datetime
 from .pii import call_id_ref, safe_id
-from .policies import POLICY_VERSION, evaluate_policies
+from .policies import POLICY_VERSION, evaluate_policies, status_for
+from .temporal import DEFAULT_CONFIG, TemporalConfig
 
 logger = logging.getLogger("voiceguard")
 
@@ -29,7 +30,10 @@ def _has_mixed_timestamp_awareness(call: Conversation) -> bool:
 class EvaluationEngine:
     """Deterministic evaluator with content-hash idempotency, conflict detection, and bounded concurrency."""
 
-    def __init__(self) -> None:
+    def __init__(self, temporal_config: TemporalConfig = DEFAULT_CONFIG) -> None:
+        if not isinstance(temporal_config, TemporalConfig):
+            raise ValueError("temporal_config must be a TemporalConfig instance")
+        self._temporal_config = temporal_config
         self._seen: dict[str, tuple[str, EvaluationResult]] = {}
         self._lock = asyncio.Lock()
 
@@ -185,7 +189,10 @@ class EvaluationEngine:
                     )
 
         try:
-            violations = evaluate_policies(call)
+            if self._temporal_config is DEFAULT_CONFIG:
+                violations = evaluate_policies(call)
+            else:
+                violations = evaluate_policies(call, config=self._temporal_config)
         except Exception as exc:
             err_type = type(exc).__name__
             err_rule = getattr(exc, "rule_id", None)
@@ -216,8 +223,7 @@ class EvaluationEngine:
             res._consent_status_unknown = call._consent_status_unknown
             return res
 
-        critical = any(v.severity == "critical" for v in violations)
-        status = "fail" if critical else ("review" if violations else "pass")
+        status = status_for(violations)
         result = EvaluationResult(
             record_index=rec_idx,
             call_id=masked_id,

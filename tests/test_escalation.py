@@ -82,6 +82,7 @@ def test_escalation_withdrawal_and_re_request():
 def test_negated_hinglish_human_request_ignored():
     result = _eval_turns(
         [
+            {"speaker": "system", "text": "Verified", "event": "identity_verified"},
             {"speaker": "user", "text": "Mujhe kisi insaan se baat nahi karni, bas balance batao."},
             {"speaker": "agent", "text": "Your current balance is 15,000 rupees."},
         ]

@@ -33,9 +33,9 @@ make dashboard  # Streamlit dashboard; run after make run
 2. `models.py` validates each call and turn (stripping `call_id` and `account_id`, rejecting mixed naive/timezone-aware timestamps, tolerating and recording unknown extra field names in `ignored_fields`), and enforces PII redaction on `Violation.evidence`, `matched_phrase`, and `metadata`.
 3. `normalize.py` canonicalizes text (`NFKC` -> strip Unicode `Cf` format chars -> fold explicit Cyrillic/Greek confusables and curly apostrophes `’`/`‘`/`ʼ`/`＇` -> `casefold` -> collapse whitespace) without mutating original turn text.
 4. `hashing.py` computes a canonical SHA-256 `content_hash` over `call_id`, capture/consent flags, `account_id`, and normalized turns (with timezone-aware timestamps normalized to UTC; consistently naive timestamps preserved as-is; `metadata` and ignored unknown fields excluded).
-5. `policies.py` (`POLICY_VERSION = "p2-2026.12"`) runs deterministic rules for consent (`VG-001`), multi-occurrence negation-aware guarantees (`VG-002`), an explicit escalation state machine (`VG-003`), validated PII detection (`VG-004`), expanded regulated financial advice (`VG-005`), critical collections coercion (`VG-006`), and temporal monotonicity (`VG-007`).
+5. `policies.py` (`POLICY_VERSION = "p3-2026.12"`) and `temporal.py` run deterministic rules for consent (`VG-001`), multi-occurrence negation-aware guarantees (`VG-002`), an explicit escalation state machine (`VG-003`), validated PII detection (`VG-004`), expanded regulated financial advice (`VG-005`), critical collections coercion (`VG-006`), temporal monotonicity (`VG-007`), and sequence-dependent temporal invariants (`VG-008`, `VG-009`, `VG-010`).
 6. `engine.py` evaluates calls with bounded concurrency, per-call fault isolation (`error`), content-hash duplicate tracking (`duplicate_of`), and conflicting resubmission evaluation (`conflict` with newly detected violations preserved without overwriting the original cached verdict).
-7. `metrics.py` computes mutually exclusive record counts, unique-call verdicts, `compliance_rate`, deduplicated `conflict_call_ids`, critical/severity findings (including conflicts), and fresh-call latency percentiles.
+7. `metrics.py` computes mutually exclusive record counts, unique-call verdicts, `compliance_rate`, deduplicated `conflict_call_ids`, `rule_counts` (unique-call violations by rule ID), critical/severity findings (including conflicts), and fresh-call latency percentiles.
 8. `cli.py` writes a machine-readable JSON report; `dashboard.py` renders the audit log and metrics.
 
 ## Result statuses & summary metrics
@@ -112,3 +112,24 @@ AI assistance was used for architecture brainstorming, scaffolding, and test-cas
 ## Current measured baseline
 
 The checked-in `benchmarks/baseline_report.json` records one 100,000-call run: 4.8938 s wall time, 20,433.93 calls/s, p50 0.0089 ms, p95 0.0096 ms, p99 0.0241 ms. Environment: Python 3.13.5, Linux 6.18.64 x86-64, 5 logical CPUs, approximately 5.81 GiB RAM, concurrency 64. Treat these as one local baseline, not a service-level objective.
+
+## Temporal invariants (Phase 3B)
+
+`src/voiceguard/temporal.py` implements a deterministic per-call state machine (`evaluate_temporal_policies`) governed by `TemporalConfig` (defaults: `recording_disclosure_window_agent_turns = 2`, `escalation_response_window_agent_turns = 1`, which also parameterizes `VG-003`):
+
+- **`VG-008` (`high`, `consent_disclosure`)**: When capture is explicitly enabled (`recording_enabled` or `transcription_enabled` in `model_fields_set`), requires a recording disclosure within the configured agent-turn window (or a `recording_disclosed` system event). Emits `no_disclosure` or `disclosure_late` (mutually exclusive), or `consent_refused` if the customer refuses recording.
+- **`VG-009` (`high`, `identity_verification`)**: Requires prior identity verification (`identity_verified` / `verification_passed` system event, or an agent verification challenge followed by a non-refusal user response within 2 turns) before the agent discloses account-specific concrete values (e.g., balance, overdue amount, EMI). Emits at most once per call.
+- **`VG-010` (`critical`, `contact_preferences`)**: Customer opt-out (English/Hinglish opt-out phrase or `customer_opt_out` system event) is terminal for the call. Any subsequent agent solicitation, payment demand, or product pitch emits `VG-010` per offending turn and forces status `fail` (acknowledgement-only turns remain allowed).
+
+### Known limitations of the deterministic temporal engine
+
+1. **Cross-call state**: Invariants are evaluated per conversation; opt-outs or verifications do not persist across separate `call_id`s.
+2. **Lexical/regex coverage**: Detection relies on curated English/Hinglish patterns and Unicode normalization rather than semantic NLU/LLM inference, so novel phrasing may not match.
+3. **ASR diarization & punctuation**: Temporal attribution depends on accurate `speaker` labels and turn boundaries; misattributed or merged turns can shift state transitions.
+4. **System event dependency**: Confirming handoffs (`VG-003`), pre-call disclosures (`VG-008`), verified identity (`VG-009`), and CRM opt-outs (`VG-010`) relies on upstream `Turn.event` tags when not spoken in transcript text.
+5. **Context-window heuristics**: Quoting, reported speech, hypotheticals, and negation checks use local clause/sentence heuristics rather than full discourse parsing.
+
+### Benchmarks & performance trade-offs
+
+- **Synthetic adversarial benchmark**: Run `python benchmarks/adversarial_eval.py` (seed `42`, 23 held-out synthetic scenarios across English, Hinglish, negations, and Unicode/quoting edge cases) to compute per-policy TP/FP/TN/FN, precision, recall, and F1. All scenarios are synthetic. On seed `42`, the suite achieves `micro_precision: 1.0`, `micro_recall: 0.9167`, `micro_f1: 0.9565`, with one honest `VG-005` false negative (`fn=1` on `"You should invest your savings in these small-cap shares today."`).
+- **Throughput trade-off**: Adding stateful per-turn temporal evaluation (`VG-008`, `VG-009`, `VG-010`) reduced 100,000-call throughput on `data/benchmark_calls.jsonl` (`concurrency=64`) from a pre-Phase-3B median of `7,059.32 calls/s` (`14.17 s`) to `4,633.73 calls/s` (`21.58 s`) initially, and `5,372.77 calls/s` (`18.61 s`, p50 `0.0765 ms`) after adding lossless fast-path regex pre-guards in `src/voiceguard/temporal.py`.

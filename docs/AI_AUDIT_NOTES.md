@@ -95,3 +95,11 @@ All six defects below originated in AI-generated Phase 1 / Phase 1.1 code and we
 2. **`_ADVISORY_VERB_RE` missing `"consider"` (`tests/test_regulated_and_collections.py::test_vg005_regulated_advice_positive_cases`)**:
    - *Diagnosis*: `"Consider locking in this yield on our debentures."` failed `VG-005` because `consider` was not in `_ADVISORY_VERB_RE`.
    - *Fix*: Added `consider` to `_ADVISORY_VERB_RE` in `src/voiceguard/policies.py`.
+
+---
+
+## Phase 3B — Temporal Invariant Engine
+
+1. **`_CONSENT_REFUSAL_FAST_RE` omitted `"recorded"` during fast-path optimization (`tests/test_temporal_disclosure.py::test_vg008_consent_refused`)**:
+   - *Diagnosis*: When adding the lossless fast-path guard `_CONSENT_REFUSAL_FAST_RE = re.compile(r"\b(?:record|recording)\b")` in `src/voiceguard/temporal.py`, `"I do not consent to this call being recorded."` was skipped before `_CONSENT_REFUSAL_PATTERNS` ran because `"recorded"` was missing from the fast-path alternation.
+   - *Fix*: Updated `_CONSENT_REFUSAL_FAST_RE` to `r"\b(?:record|recorded|recording)\b"`, restoring `177 passed`.

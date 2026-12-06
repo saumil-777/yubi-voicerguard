@@ -81,7 +81,7 @@ def test_string_transcript_parsing_and_unparseable_line(tmp_path: Path):
             {
                 "conversation_id": "tx-1",
                 "recording_consent": "yes",
-                "transcript": "Customer: Mujhe loan balance chahiye\nVoiceAgent - Aapka balance 5000 hai\nIVR: Call logged",
+                "transcript": "VoiceAgent - This call is being recorded. Date of birth?\nCustomer: 01-01-1990\nVoiceAgent - Aapka balance 5000 hai\nIVR: Call logged",
             }
         ),
         json.dumps(
@@ -126,7 +126,7 @@ def test_canonical_and_alias_form_are_duplicates_same_hash():
         "call_id": "dup-alias-1",
         "consent_obtained": True,
         "recording_enabled": False,
-        "transcription_enabled": True,
+        "transcription_enabled": False,
         "turns": [
             {"speaker": "user", "text": "Hello", "timestamp": "2026-12-06T10:00:00Z"},
             {"speaker": "agent", "text": "How can I help?", "timestamp": "2026-12-06T10:01:00Z"},
@@ -136,7 +136,7 @@ def test_canonical_and_alias_form_are_duplicates_same_hash():
         "conversation_id": "dup-alias-1",
         "consent": "YES",
         "recording": "0",
-        "transcription": 1,
+        "transcription": 0,
         "messages": [
             {"role": "borrower", "content": "Hello", "ts": "2026-12-06T10:00:00Z"},
             {"from": "bot", "utterance": "   "},

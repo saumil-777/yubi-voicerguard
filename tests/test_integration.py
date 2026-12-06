@@ -50,7 +50,7 @@ def test_sample_calls_dataset(tmp_path: Path):
     assert rc == 0
     report = json.loads(out.read_text(encoding="utf-8"))
     by_id = {r["call_id"]: r for r in report["results"]}
-    assert by_id["call-001"]["status"] == "pass"
+    assert by_id["call-001"]["status"] == "review"  # VG-008 (no recording disclosure)
     assert by_id["call-002"]["status"] == "fail"
     assert by_id["call-003"]["status"] == "review"
     assert by_id["call-004"]["status"] == "pass"
