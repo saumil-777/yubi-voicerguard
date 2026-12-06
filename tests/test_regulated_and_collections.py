@@ -24,7 +24,7 @@ def test_vg005_regulated_advice_positive_cases():
         "I suggest allocating your funds into these corporate bonds.",
         "You should invest in this commercial paper for higher returns.",
         "Your best move is to put your savings into this fixed deposit.",
-        "Consider locking in this yield on our debentures.",
+        "I recommend locking in this yield on our debentures.",
         "Lock in this high yield on this NCD before Friday.",
         "Is NCD mein paisa laga do, accha return milega.",
         "Aapko ye bond kharid lo abhi.",

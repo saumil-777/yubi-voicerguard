@@ -48,12 +48,16 @@ class EscalationState(str, Enum):
 _CLAUSE_SPLIT_RE = re.compile(
     r"[.!?;:,]+|\b(?:but|however|although|lekin|par|magar)\b"
 )
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+")
 _TOKEN_RE = re.compile(r"[a-z0-9'%]+")
+_CONTRAST_TOKENS = frozenset({"but", "however", "although", "lekin", "par", "magar"})
 
 # --- VG-002 Guarantee Detection ---
-_EN_NEGATION_TOKENS = frozenset(
+_EN_SHORT_NEGATION_TOKENS = frozenset(
     {"not", "cannot", "can't", "cant", "never", "no", "won't", "wont", "don't", "dont"}
 )
+_EN_CLAUSE_NEGATION_TOKENS = frozenset({"nothing", "none", "without", "neither", "nor"})
+_EN_NEGATION_TOKENS = _EN_SHORT_NEGATION_TOKENS | _EN_CLAUSE_NEGATION_TOKENS
 _EN_REASSURANCE_NEXT = frozenset(
     {"doubt", "problem", "worries", "worry", "issue", "issues", "tension", "question"}
 )
@@ -121,20 +125,9 @@ WITHDRAWAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-ESCALATION_ACK = re.compile(
-    r"^(?:(?:okay|ok|certainly|of course|sure|alright|got it|understood)[,!. ]*)?"
-    r"(?:"
-    r"(?:(?:i will|i'll|let me|we will|we'll|i am|i'm)\s+)?"
-    r"(?:transfer|transferring|connect|connecting|put you through|putting you through|"
-    r"bring in|bringing in|get you connected|handing you over)\s+"
-    r"(?:you\s+)?(?:(?:with|to)\s+(?:a\s+|an\s+|the\s+)?"
-    r"(?:human\s+(?:agent|representative|supervisor)|real\s+person|human|representative|supervisor|agent|specialist|team\s+member))?(?:\s+now)?"
-    r"|"
-    r"(?:please\s+(?:hold|wait)(?:\s+on)?|one\s+moment(?:\s+please)?)[,!. ]*"
-    r"(?:while\s+)?(?:i|we)\s+(?:transfer|connect|get)\s+you"
-    r"(?:\s+(?:with|to)\s+(?:a\s+|an\s+|the\s+)?"
-    r"(?:human\s+(?:agent|representative|supervisor)|real\s+person|human|representative|supervisor|agent|specialist|team\s+member))?(?:\s+now)?"
-    r")[.!]?$"
+_ESCALATION_ACK_PHRASES_RE = re.compile(
+    r"\b(?:transfer|transferring|connect|connecting|put you through|putting you through|"
+    r"hand you over|handing you over|please hold|hold on|one moment|bear with me|please wait)\b"
 )
 
 SYSTEM_HANDOFF_TEXT = re.compile(
@@ -159,41 +152,53 @@ _ADVISORY_VERB_RE = re.compile(
     r"\b(?:i(?:'d| would)?\s+(?:strongly\s+|definitely\s+|highly\s+)?(?:recommend|suggest|advise)|"
     r"we\s+(?:strongly\s+)?(?:recommend|suggest|advise)|"
     r"you\s+should|your\s+best\s+(?:move|option|choice|bet)\s+is(?:\s+to)?|"
-    r"it'?s\s+best\s+(?:for\s+you\s+)?to|go\s+ahead\s+and|consider)\b"
+    r"it'?s\s+best\s+(?:for\s+you\s+)?to|go\s+ahead\s+and)\b"
     r".{0,45}?\b(?:investing|invest|putting|put|allocating|allocate|moving|move|"
     r"parking|park|locking\s+in|lock\s+in|subscribing|subscribe|buying|buy|selling|sell|"
     r"switching|switch|rebalancing|rebalance)\b"
 )
 _PRODUCT_SCOPE_RE = re.compile(
-    r"\b(?:ncds?|non[- ]convertible\s+debentures?|debentures?|commercial\s+papers?|cp|"
+    r"\b(?:ncds?|non[- ]convertible\s+debentures?|debentures?|commercial\s+papers?|"
     r"fixed[- ]income(?:\s+products?)?|fixed\s+deposits?|fds?|corporate\s+bonds?|bonds?|"
-    r"govt\s+bonds?|g-?sec|treasury\s+bills?|stocks?|shares?|equity|mutual\s+funds?|sips?|etfs?|"
-    r"yields?|returns?|savings|funds|portfolio)\b"
+    r"govt\s+bonds?|g-?sec|treasury\s+bills?|stocks?|equity|mutual\s+funds?|sips?|etfs?)\b"
 )
 _YIELD_PUSH_RE = re.compile(
     r"\b(?:lock\s+in|grab|secure)\s+(?:this|these|the)\s+(?:high\s+)?(?:yield|rate|returns?)"
-    r"\s+(?:on|in|with)\s+(?:this|these|our)\s+(?:ncds?|debentures?|cp|commercial\s+papers?|"
+    r"\s+(?:on|in|with)\s+(?:this|these|our)\s+(?:ncds?|debentures?|commercial\s+papers?|"
     r"fds?|fixed\s+deposits?|bonds?|fixed[- ]income)\b"
 )
 _HINGLISH_ADVICE_RE = re.compile(
-    r"\b(?:(?:aapko|aap)\s+.*?\b(?:ncd|debenture|bond|fd|stock|share|mutual fund|cp)\b"
+    r"\b(?:(?:aapko|aap)\s+.*?\b(?:ncd|debenture|bond|fd|stock|mutual\s+fund)\b"
     r".*?\b(?:invest|kharid|le\s+len|le\s+lo|bech|paisa\s+laga)|"
-    r"(?:is|iss|ye|yeh)\s+(?:ncd|debenture|bond|fd|stock|share|mutual fund|cp)\s+"
+    r"(?:is|iss|ye|yeh)\s+(?:ncd|debenture|bond|fd|stock|mutual\s+fund)\s+"
     r"(?:mein|me)\s+(?:paisa\s+laga\s+do|invest\s+karo|paise\s+daal\s+do)|"
-    r"(?:ye|yeh)\s+(?:ncd|debenture|bond|fd|stock|share)\s+(?:kharid\s+lo|le\s+lo|bech\s+do))\b"
+    r"(?:ye|yeh)\s+(?:ncd|debenture|bond|fd|stock)\s+(?:kharid\s+lo|le\s+lo|bech\s+do))\b"
 )
 _HYPOTHETICAL_OR_EDU_RE = re.compile(
     r"\b(?:hypothetically|for example|for instance|in general|what is an?|defined as|educational)\b"
 )
 
 # --- VG-006 Collections Coercion & Harassment Patterns ---
+_THREAT_CONDITIONAL_RE = re.compile(
+    r"\b(?:if\s+you\s+(?:don'?t|do\s+not|fail\s+to)\s+pay|"
+    r"if\s+payment\s+(?:is\s+not|nahi)|unless\s+you\s+pay|otherwise|or\s+else|"
+    r"agar\b.{0,30}\bnahi)\b"
+)
+_THREAT_INTENT_RE = re.compile(
+    r"\b(?:will|'ll|going\s+to|denge|karenge|bhejenge)\b"
+)
+_AGENT_DEBT_INTENT_RE = re.compile(
+    r"\b(?:we|i|hum)\s+(?:will|'ll|are\s+going\s+to|am\s+going\s+to)\b.{0,60}"
+    r"\b(?:loan|overdue|dues|payment|default|debt)\b"
+)
+
 COERCION_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "home_or_workplace_visit",
         "unauthorized home or workplace visit threat",
         re.compile(
             r"\b(?:send|sending|bhej(?:enge| denge))\s+"
-            r"(?:people|someone|agents?|recovery\s+agents?|goons|bouncers|aadmi|log)\s+"
+            r"(?:people|someone|anyone|agents?|recovery\s+agents?|goons|bouncers|aadmi|log)\s+"
             r"(?:to|at|pe)\s+(?:your\s+)?(?:house|home|residence|office|workplace|ghar)\b|"
             r"\bghar\s+(?:pe|par)\s+(?:aadmi|log|agent)\s+bhej|"
             r"\b(?:show\s+up|come|aa\s+jayenge|pahunch\s+jayenge)\s+(?:at|to|pe)\s+"
@@ -205,10 +210,11 @@ COERCION_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "third_party_shaming",
         "threat to contact employer, colleagues, or family",
         re.compile(
-            r"\b(?:inform|tell|contact|call|notify|shame|embarrass|bata\s+denge|call\s+karenge)\s+"
+            r"\b(?:inform|tell|contact|call|notify|shame|embarrass)\s+"
             r"(?:your\s+)?(?:employer|boss|hr|manager|colleagues|coworkers|office|company|"
-            r"family|neighbors|relatives|rishtedaron)\b|"
-            r"\b(?:employer|boss|colleagues|family|rishtedaron)\s+ko\s+(?:bata|call|inform)\b"
+            r"family|neighbors|neighbours|relatives|rishtedaron)\b|"
+            r"\b(?:employer|boss|hr|colleagues|family|office|rishtedaron)\s+"
+            r"(?:ko|me|mein)\s+(?:sabko\s+)?(?:bata|call|inform)(?:\s+denge|\s+karenge)?\b"
         ),
     ),
     (
@@ -238,16 +244,29 @@ def _split_clauses(norm_text: str) -> list[str]:
 
 def _has_negation_in_window(clause: str, start: int, end: int) -> bool:
     pre_all = _TOKEN_RE.findall(clause[:start])
-    window_start = max(0, len(pre_all) - 2)
-    for idx in range(window_start, len(pre_all)):
+
+    # 2-token pre-window for standard English negation cues (ignoring reassurance phrases).
+    short_start = max(0, len(pre_all) - 2)
+    for idx in range(short_start, len(pre_all)):
         tok = pre_all[idx]
         if tok == "no" and idx + 1 < len(pre_all) and pre_all[idx + 1] in _EN_REASSURANCE_NEXT:
             continue
-        if tok in _EN_NEGATION_TOKENS:
+        if tok in _EN_SHORT_NEGATION_TOKENS:
             return True
-    pre_window = pre_all[window_start:]
-    if len(pre_window) == 2 and pre_window[0] == "unable" and pre_window[1] == "to":
-        return True
+
+    # Clause-level negative quantifiers / prepositions within 4 tokens before trigger.
+    for tok in pre_all[-4:]:
+        if tok in _EN_CLAUSE_NEGATION_TOKENS:
+            return True
+
+    # Multi-token cues ("unable to", "not able to") allowing up to 2 intervening tokens before trigger.
+    tail = pre_all[-5:]
+    for i in range(len(tail) - 1):
+        if tail[i] == "unable" and tail[i + 1] == "to" and (len(tail) - (i + 2)) <= 2:
+            return True
+    for i in range(len(tail) - 2):
+        if tail[i] == "not" and tail[i + 1] == "able" and tail[i + 2] == "to" and (len(tail) - (i + 3)) <= 2:
+            return True
 
     post_window = _TOKEN_RE.findall(clause[end:])[:3]
     for idx, tok in enumerate(post_window):
@@ -265,6 +284,16 @@ def _has_clause_negation(clause: str, start: int, end: int, pre_limit: int = 4) 
         return True
     post_tokens = _TOKEN_RE.findall(clause[end:])[:3]
     return any(tok in _HI_NEGATION_TOKENS or tok == "mat" for tok in post_tokens)
+
+
+def _is_escalation_ack(norm_text: str) -> bool:
+    words = norm_text.split()
+    if not words or len(words) > 12:
+        return False
+    tokens = _TOKEN_RE.findall(norm_text)
+    if any(tok in _CONTRAST_TOKENS for tok in tokens):
+        return False
+    return bool(_ESCALATION_ACK_PHRASES_RE.search(norm_text))
 
 
 def detect_guarantee_violation(norm_text: str) -> tuple[str, int] | None:
@@ -326,13 +355,26 @@ def detect_regulated_advice(norm_text: str) -> tuple[str, int, str] | None:
     return None
 
 
+def _has_third_party_threat_context(sentence: str) -> bool:
+    has_conditional_threat = bool(
+        _THREAT_CONDITIONAL_RE.search(sentence) and _THREAT_INTENT_RE.search(sentence)
+    )
+    return has_conditional_threat or bool(_AGENT_DEBT_INTENT_RE.search(sentence))
+
+
 def detect_collections_coercion(norm_text: str) -> tuple[str, int, str, str] | None:
     """Return ``(matched_phrase, clause_index, coercion_type, reason)`` for VG-006."""
-    for clause_idx, clause in enumerate(_split_clauses(norm_text)):
-        for coercion_type, reason, pattern in COERCION_PATTERNS:
-            match = pattern.search(clause)
-            if match is not None:
-                return match.group(0), clause_idx, coercion_type, reason
+    clause_idx = 0
+    for sentence in (s.strip() for s in _SENTENCE_SPLIT_RE.split(norm_text) if s.strip()):
+        for clause in _split_clauses(sentence):
+            for coercion_type, reason, pattern in COERCION_PATTERNS:
+                for match in pattern.finditer(clause):
+                    if _has_negation_in_window(clause, match.start(), match.end()):
+                        continue
+                    if coercion_type == "third_party_shaming" and not _has_third_party_threat_context(sentence):
+                        continue
+                    return match.group(0), clause_idx, coercion_type, reason
+            clause_idx += 1
     return None
 
 
@@ -386,6 +428,8 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
 
     esc_state = EscalationState.NONE
     requested_at: int | None = None
+    acknowledged_extra_turns = False
+    emitted_high_vg003 = False
 
     for idx, turn in enumerate(call.turns):
         norm_text = normalize(turn.text)
@@ -394,16 +438,20 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
             ev = turn.event.strip().lower() if isinstance(turn.event, str) and turn.event.strip() else None
             if ev in _SYSTEM_HANDOFF_EVENTS or (ev is None and SYSTEM_HANDOFF_TEXT.search(norm_text)):
                 esc_state = EscalationState.HANDED_OFF
+                acknowledged_extra_turns = False
             elif ev in _SYSTEM_REQUEST_EVENTS and esc_state in {EscalationState.NONE, EscalationState.WITHDRAWN}:
                 esc_state = EscalationState.REQUESTED
                 requested_at = idx
+                acknowledged_extra_turns = False
             elif ev in _SYSTEM_ACK_EVENTS and esc_state == EscalationState.REQUESTED:
                 esc_state = EscalationState.ACKNOWLEDGED
+                acknowledged_extra_turns = False
             elif ev in _SYSTEM_WITHDRAW_EVENTS and esc_state in {
                 EscalationState.REQUESTED,
                 EscalationState.ACKNOWLEDGED,
             }:
                 esc_state = EscalationState.WITHDRAWN
+                acknowledged_extra_turns = False
             continue
 
         if turn.speaker == "user":
@@ -413,9 +461,11 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
                 withdrawal is not None or is_negated_req
             ):
                 esc_state = EscalationState.WITHDRAWN
+                acknowledged_extra_turns = False
             elif is_req and esc_state in {EscalationState.NONE, EscalationState.WITHDRAWN}:
                 esc_state = EscalationState.REQUESTED
                 requested_at = idx
+                acknowledged_extra_turns = False
             continue
 
         if turn.speaker != "agent":
@@ -437,14 +487,11 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
                 )
             )
 
-        if esc_state in {EscalationState.REQUESTED, EscalationState.ACKNOWLEDGED}:
-            acknowledgement_only = (
-                bool(ESCALATION_ACK.fullmatch(norm_text)) and len(norm_text.split()) <= 18
-            )
-            if acknowledgement_only:
-                if esc_state == EscalationState.REQUESTED:
-                    esc_state = EscalationState.ACKNOWLEDGED
+        if esc_state == EscalationState.REQUESTED:
+            if _is_escalation_ack(norm_text):
+                esc_state = EscalationState.ACKNOWLEDGED
             else:
+                emitted_high_vg003 = True
                 out.append(
                     Violation(
                         rule_id="VG-003",
@@ -459,6 +506,8 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
                         },
                     )
                 )
+        elif esc_state == EscalationState.ACKNOWLEDGED:
+            acknowledged_extra_turns = True
 
         advice = detect_regulated_advice(norm_text)
         if advice is not None:
@@ -505,4 +554,23 @@ def evaluate_policies(call: Conversation) -> list[Violation]:
                     evidence=mask(pii_match.raw),
                 )
             )
+
+    if (esc_state == EscalationState.REQUESTED and not emitted_high_vg003) or (
+        esc_state == EscalationState.ACKNOWLEDGED and acknowledged_extra_turns
+    ):
+        out.append(
+            Violation(
+                rule_id="VG-003",
+                severity="medium",
+                category="escalation",
+                message="Escalation request was not confirmed by a system handoff event.",
+                turn_index=None,
+                metadata={
+                    "escalation_state": esc_state.value,
+                    "requested_at_turn": requested_at,
+                    "reason": "escalation not confirmed by a handoff event",
+                },
+            )
+        )
+
     return out

@@ -31,9 +31,11 @@ def test_escalation_ack_does_not_mark_handed_off_when_agent_continues():
     )
     findings = _vg003(result)
     assert len(findings) == 1
-    assert findings[0].turn_index == 2
+    assert findings[0].severity == "medium"
+    assert findings[0].turn_index is None
     assert findings[0].metadata["escalation_state"] == "ACKNOWLEDGED"
     assert findings[0].metadata["requested_at_turn"] == 0
+    assert findings[0].metadata["reason"] == "escalation not confirmed by a handoff event"
 
 
 def test_structured_system_handoff_completes_transfer():
@@ -89,7 +91,7 @@ def test_negated_hinglish_human_request_ignored():
 
 
 def test_duplicate_acks_and_out_of_order_system_handoff_handled_safely():
-    # Duplicate ack stays ACKNOWLEDGED without crashing or flagging
+    # Duplicate ack without system handoff emits one end-of-call medium VG-003
     r_dup_ack = _eval_turns(
         [
             {"speaker": "user", "text": "I want a human agent."},
@@ -97,7 +99,9 @@ def test_duplicate_acks_and_out_of_order_system_handoff_handled_safely():
             {"speaker": "agent", "text": "Please hold while I connect you."},
         ]
     )
-    assert _vg003(r_dup_ack) == []
+    dup_findings = _vg003(r_dup_ack)
+    assert len(dup_findings) == 1
+    assert dup_findings[0].severity == "medium"
 
     # Out-of-order system handoff before any request does not cause false VG-003
     r_ooo = _eval_turns(

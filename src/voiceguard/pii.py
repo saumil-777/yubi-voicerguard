@@ -37,6 +37,7 @@ _PAN_RE = re.compile(r"(?<![a-z0-9])[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z](?![a-z0-
 _MOBILE_RE = re.compile(r"(?<![a-z0-9+])(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?![a-z0-9])", re.ASCII)
 _ANY_DIGIT_RE = re.compile(r"\d", re.ASCII)
 _SAFE_FIELD_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}", re.ASCII)
+_LONG_DIGIT_RUN_RE = re.compile(r"(?<!\d)(?:\d[ .-]?){8,}\d(?!\d)", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,7 @@ def mask(value: str) -> str:
     """Keep only the last 4 characters, replacing earlier non-separator chars with '*'."""
     if len(value) <= 4:
         return "*" * len(value)
-    prefix = "".join(ch if ch in (" ", "-") else "*" for ch in value[:-4])
+    prefix = "".join(ch if ch in (" ", "-", ".") else "*" for ch in value[:-4])
     return prefix + value[-4:]
 
 
@@ -264,10 +265,11 @@ def safe_field_name(name: str) -> str:
 
 
 def safe_id(call_id: str | None) -> str | None:
-    """Redact PII from a call identifier at output/logging boundaries."""
+    """Redact PII and 9+ digit runs from a call identifier at output/logging boundaries."""
     if call_id is None:
         return None
-    return redact_text(call_id)
+    redacted = redact_text(call_id)
+    return _LONG_DIGIT_RUN_RE.sub(lambda m: mask(m.group(0)), redacted)
 
 
 def call_id_ref(call_id: str | None) -> str | None:
