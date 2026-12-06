@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .models import Conversation, EvaluationResult
-from .pii import redact_text, sanitize_error_loc
+from .pii import call_id_ref, redact_text, safe_id, sanitize_error_loc
 from .policies import POLICY_VERSION
 
 
@@ -19,13 +19,17 @@ def _short_validation_error(exc: ValidationError) -> str:
     return "; ".join(parts) or "Schema validation failed"
 
 
-def _recover_call_id(raw: dict) -> str | None:
+def _extract_raw_call_id(raw: dict) -> str | None:
     cid = raw.get("call_id")
     if isinstance(cid, str):
         stripped = cid.strip()
         if stripped:
             return stripped[:128]
     return None
+
+
+def _recover_call_id(raw: dict) -> str | None:
+    return safe_id(_extract_raw_call_id(raw))
 
 
 def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
@@ -44,6 +48,7 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                         record_index=line_no,
                         line=line_no,
                         call_id=None,
+                        call_id_ref=None,
                         status="invalid",
                         content_hash=None,
                         policy_version=POLICY_VERSION,
@@ -63,6 +68,7 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                         record_index=line_no,
                         line=line_no,
                         call_id=None,
+                        call_id_ref=None,
                         status="invalid",
                         content_hash=None,
                         policy_version=POLICY_VERSION,
@@ -77,6 +83,7 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                         record_index=line_no,
                         line=line_no,
                         call_id=None,
+                        call_id_ref=None,
                         status="invalid",
                         content_hash=None,
                         policy_version=POLICY_VERSION,
@@ -90,11 +97,13 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                 call._record_index = line_no
                 records.append(call)
             except ValidationError as exc:
+                raw_cid = _extract_raw_call_id(raw)
                 records.append(
                     EvaluationResult(
                         record_index=line_no,
                         line=line_no,
-                        call_id=_recover_call_id(raw),
+                        call_id=safe_id(raw_cid),
+                        call_id_ref=call_id_ref(raw_cid),
                         status="invalid",
                         content_hash=None,
                         policy_version=POLICY_VERSION,

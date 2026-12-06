@@ -5,7 +5,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-from .pii import redact_text
+from .pii import redact_text, safe_field_name, safe_id
+
+MAX_IGNORED_FIELDS = 20
 
 
 def _dedupe_preserve(items: list[str]) -> list[str]:
@@ -30,10 +32,13 @@ class Turn(BaseModel):
     timestamp: datetime | None = None
     event: str | None = Field(default=None, max_length=64)
     _ignored_fields: list[str] = PrivateAttr(default_factory=list)
+    _ignored_fields_count: int = PrivateAttr(default=0)
 
     def model_post_init(self, __context: Any) -> None:
         if self.__pydantic_extra__:
-            self._ignored_fields = list(self.__pydantic_extra__.keys())
+            raw_keys = list(self.__pydantic_extra__.keys())
+            self._ignored_fields_count = len(raw_keys)
+            self._ignored_fields = [safe_field_name(k) for k in raw_keys]
             self.__pydantic_extra__.clear()
 
 
@@ -49,6 +54,7 @@ class Conversation(BaseModel):
     metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
 
     _ignored_fields: list[str] = PrivateAttr(default_factory=list)
+    _ignored_fields_count: int = PrivateAttr(default=0)
     _record_index: int | None = PrivateAttr(default=None)
 
     @field_validator("call_id", "account_id", mode="before")
@@ -73,17 +79,27 @@ class Conversation(BaseModel):
 
     def model_post_init(self, __context: Any) -> None:
         ignored: list[str] = []
+        raw_count = 0
         if self.__pydantic_extra__:
-            ignored.extend(self.__pydantic_extra__.keys())
+            raw_keys = list(self.__pydantic_extra__.keys())
+            raw_count += len(raw_keys)
+            ignored.extend(safe_field_name(k) for k in raw_keys)
             self.__pydantic_extra__.clear()
         for turn in self.turns:
             if turn._ignored_fields:
+                raw_count += turn._ignored_fields_count
                 ignored.extend(turn._ignored_fields)
-        self._ignored_fields = _dedupe_preserve(ignored)
+        deduped = _dedupe_preserve(ignored)
+        self._ignored_fields = deduped[:MAX_IGNORED_FIELDS]
+        self._ignored_fields_count = raw_count
 
     @property
     def ignored_fields(self) -> list[str]:
         return list(self._ignored_fields)
+
+    @property
+    def ignored_fields_count(self) -> int:
+        return self._ignored_fields_count
 
 
 class Violation(BaseModel):
@@ -124,6 +140,7 @@ class Violation(BaseModel):
 class EvaluationResult(BaseModel):
     record_index: int = 0
     call_id: str | None = None
+    call_id_ref: str | None = None
     status: Literal["pass", "review", "fail", "invalid", "error", "conflict"]
     content_hash: str | None = None
     policy_version: str = "p2-2026.12"
@@ -138,6 +155,12 @@ class EvaluationResult(BaseModel):
     line: int | None = None
     error: str | None = None
     ignored_fields: list[str] = Field(default_factory=list)
+    ignored_fields_count: int = 0
+
+    @field_validator("call_id", "duplicate_of")
+    @classmethod
+    def _redact_call_id_fields(cls, value: str | None) -> str | None:
+        return safe_id(value)
 
     @property
     def violation_count(self) -> int:

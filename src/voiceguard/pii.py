@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ _AADHAAR_RE = re.compile(r"(?<!\d)[2-9](?:[ -]?\d){11}(?!\d)", re.ASCII)
 _PAN_RE = re.compile(r"(?<![a-z0-9])[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z](?![a-z0-9])", re.ASCII)
 _MOBILE_RE = re.compile(r"(?<![a-z0-9+])(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?![a-z0-9])", re.ASCII)
 _ANY_DIGIT_RE = re.compile(r"\d", re.ASCII)
+_SAFE_FIELD_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -252,3 +254,24 @@ def sanitize_error_loc(loc: tuple | list) -> list[str]:
         else:
             out.append(redact_text(text))
     return out
+
+
+def safe_field_name(name: str) -> str:
+    """Return redacted name for safe identifier-like field names, else '<field>'."""
+    if _SAFE_FIELD_NAME_RE.fullmatch(name):
+        return redact_text(name)
+    return "<field>"
+
+
+def safe_id(call_id: str | None) -> str | None:
+    """Redact PII from a call identifier at output/logging boundaries."""
+    if call_id is None:
+        return None
+    return redact_text(call_id)
+
+
+def call_id_ref(call_id: str | None) -> str | None:
+    """Return a stable 12-hex-char SHA-256 reference for a raw call_id."""
+    if call_id is None:
+        return None
+    return hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:12]

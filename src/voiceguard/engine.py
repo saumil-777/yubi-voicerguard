@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from .hashing import content_hash
 from .models import Conversation, EvaluationResult, Violation, is_aware_datetime
+from .pii import call_id_ref, safe_id
 from .policies import POLICY_VERSION, evaluate_policies
 
 logger = logging.getLogger("voiceguard")
@@ -39,12 +40,15 @@ class EvaluationEngine:
         rec_idx: int | None = None,
         duplicate_of: str | None = None,
         ignored_fields: list[str] | None = None,
+        ignored_fields_count: int | None = None,
     ) -> EvaluationResult:
         """Create an isolated EvaluationResult copy without generic copy.deepcopy overhead."""
         updates: dict[str, object] = {
             "violations": [v.model_copy() for v in source.violations] if source.violations else [],
             "ignored_fields": list(ignored_fields if ignored_fields is not None else source.ignored_fields),
         }
+        if ignored_fields_count is not None:
+            updates["ignored_fields_count"] = ignored_fields_count
         if rec_idx is not None:
             updates["record_index"] = rec_idx
         if duplicate_of is not None:
@@ -52,13 +56,18 @@ class EvaluationEngine:
         return source.model_copy(update=updates)
 
     def _duplicate_result(
-        self, cached: EvaluationResult, rec_idx: int, ignored_fields: list[str]
+        self,
+        cached: EvaluationResult,
+        rec_idx: int,
+        ignored_fields: list[str],
+        ignored_fields_count: int,
     ) -> EvaluationResult:
         return self._clone_result(
             cached,
             rec_idx=rec_idx,
             duplicate_of=cached.call_id,
             ignored_fields=ignored_fields,
+            ignored_fields_count=ignored_fields_count,
         )
 
     def _conflict_result(
@@ -72,7 +81,8 @@ class EvaluationEngine:
     ) -> EvaluationResult:
         return EvaluationResult(
             record_index=rec_idx,
-            call_id=call.call_id,
+            call_id=safe_id(call.call_id),
+            call_id_ref=call_id_ref(call.call_id),
             status="conflict",
             content_hash=chash,
             policy_version=POLICY_VERSION,
@@ -81,6 +91,7 @@ class EvaluationEngine:
             conflicting_hash=chash,
             original_hash=orig_hash,
             ignored_fields=list(call.ignored_fields),
+            ignored_fields_count=call.ignored_fields_count,
         )
 
     async def evaluate(self, call: Conversation, record_index: int | None = None) -> EvaluationResult:
@@ -90,11 +101,14 @@ class EvaluationEngine:
             else (call._record_index if call._record_index is not None else 1)
         )
         started = time.perf_counter()
+        masked_id = safe_id(call.call_id)
+        id_ref = call_id_ref(call.call_id)
 
         if _has_mixed_timestamp_awareness(call):
             return EvaluationResult(
                 record_index=rec_idx,
-                call_id=call.call_id,
+                call_id=masked_id,
+                call_id_ref=id_ref,
                 status="invalid",
                 content_hash=None,
                 policy_version=POLICY_VERSION,
@@ -102,6 +116,7 @@ class EvaluationEngine:
                 duration_ms=(time.perf_counter() - started) * 1000,
                 error="Mixed naive and timezone-aware timestamps are not allowed.",
                 ignored_fields=list(call.ignored_fields),
+                ignored_fields_count=call.ignored_fields_count,
             )
 
         try:
@@ -109,14 +124,16 @@ class EvaluationEngine:
         except Exception as exc:
             err_type = type(exc).__name__
             logger.error(
-                "Hashing failed for call_id=%s record_index=%s error_type=%s",
-                call.call_id,
+                "Hashing failed for call_id=%s call_id_ref=%s record_index=%s error_type=%s",
+                masked_id,
+                id_ref,
                 rec_idx,
                 err_type,
             )
             return EvaluationResult(
                 record_index=rec_idx,
-                call_id=call.call_id,
+                call_id=masked_id,
+                call_id_ref=id_ref,
                 status="error",
                 content_hash=None,
                 policy_version=POLICY_VERSION,
@@ -124,6 +141,7 @@ class EvaluationEngine:
                 duration_ms=(time.perf_counter() - started) * 1000,
                 error_type=err_type,
                 ignored_fields=list(call.ignored_fields),
+                ignored_fields_count=call.ignored_fields_count,
             )
 
         async with self._lock:
@@ -131,7 +149,9 @@ class EvaluationEngine:
             if existing is not None:
                 orig_hash, cached = existing
                 if orig_hash == chash:
-                    return self._duplicate_result(cached, rec_idx, call.ignored_fields)
+                    return self._duplicate_result(
+                        cached, rec_idx, call.ignored_fields, call.ignored_fields_count
+                    )
 
         try:
             violations = evaluate_policies(call)
@@ -139,15 +159,17 @@ class EvaluationEngine:
             err_type = type(exc).__name__
             err_rule = getattr(exc, "rule_id", None)
             logger.error(
-                "Evaluation failed for call_id=%s record_index=%s error_type=%s rule_id=%s",
-                call.call_id,
+                "Evaluation failed for call_id=%s call_id_ref=%s record_index=%s error_type=%s rule_id=%s",
+                masked_id,
+                id_ref,
                 rec_idx,
                 err_type,
                 err_rule,
             )
             return EvaluationResult(
                 record_index=rec_idx,
-                call_id=call.call_id,
+                call_id=masked_id,
+                call_id_ref=id_ref,
                 status="error",
                 content_hash=chash,
                 policy_version=POLICY_VERSION,
@@ -156,26 +178,31 @@ class EvaluationEngine:
                 error_type=err_type,
                 rule_id=err_rule if isinstance(err_rule, str) else None,
                 ignored_fields=list(call.ignored_fields),
+                ignored_fields_count=call.ignored_fields_count,
             )
 
         critical = any(v.severity == "critical" for v in violations)
         status = "fail" if critical else ("review" if violations else "pass")
         result = EvaluationResult(
             record_index=rec_idx,
-            call_id=call.call_id,
+            call_id=masked_id,
+            call_id_ref=id_ref,
             status=status,
             content_hash=chash,
             policy_version=POLICY_VERSION,
             violations=violations,
             duration_ms=(time.perf_counter() - started) * 1000,
             ignored_fields=list(call.ignored_fields),
+            ignored_fields_count=call.ignored_fields_count,
         )
         async with self._lock:
             existing = self._seen.get(call.call_id)
             if existing is not None:
                 orig_hash, cached = existing
                 if orig_hash == chash:
-                    return self._duplicate_result(cached, rec_idx, call.ignored_fields)
+                    return self._duplicate_result(
+                        cached, rec_idx, call.ignored_fields, call.ignored_fields_count
+                    )
                 return self._conflict_result(call, rec_idx, chash, orig_hash, started, violations)
             # Store an isolated snapshot so caller mutations cannot corrupt the cache.
             self._seen[call.call_id] = (chash, self._clone_result(result))

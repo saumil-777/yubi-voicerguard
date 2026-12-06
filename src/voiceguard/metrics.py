@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .models import EvaluationResult
+from .pii import safe_id
 
 
 def summarize(results: list[EvaluationResult]) -> dict:
@@ -13,7 +14,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
     invalid = 0
     errors = 0
     conflict_call_ids: list[str] = []
-    seen_conflict_ids: set[str] = set()
+    seen_conflict_keys: set[tuple[str | None, str | None]] = set()
 
     unique_statuses: Counter[str] = Counter()
     severities: Counter[str] = Counter()
@@ -27,9 +28,11 @@ def summarize(results: list[EvaluationResult]) -> dict:
             errors += 1
         elif r.status == "conflict":
             conflicts += 1
-            if r.call_id is not None and r.call_id not in seen_conflict_ids:
-                seen_conflict_ids.add(r.call_id)
-                conflict_call_ids.append(r.call_id)
+            masked_cid = safe_id(r.call_id)
+            dedupe_key = (r.call_id_ref, masked_cid)
+            if masked_cid is not None and dedupe_key not in seen_conflict_keys:
+                seen_conflict_keys.add(dedupe_key)
+                conflict_call_ids.append(masked_cid)
             for v in r.violations:
                 severities[v.severity] += 1
                 conflict_severities[v.severity] += 1
