@@ -23,7 +23,29 @@ docker run --rm voiceguard:0.1.0
 ```bash
 make test
 make api        # http://localhost:8000/docs
-make dashboard  # Streamlit dashboard; run after make run
+powershell -ExecutionPolicy Bypass -File scripts/smoke_test.ps1
+```
+
+### Primary Frontend: React + Vite (`frontend/`)
+
+1. Start the FastAPI backend:
+   ```powershell
+   .\.venv\Scripts\python.exe -m uvicorn voiceguard.api:app --host 127.0.0.1 --port 8000
+   ```
+2. Start the React + Vite dashboard:
+   ```powershell
+   cd frontend
+   npm ci
+   npm run dev
+   ```
+   Open `http://localhost:5173`. See [docs/FRONTEND_GUIDE.md](docs/FRONTEND_GUIDE.md) for details.
+
+### Alternative Dashboard: Streamlit (`dashboard.py`)
+
+After generating `report.json` via `make run` (or `python -m voiceguard.cli --input data/sample_calls.jsonl --output report.json`), you can also launch the legacy Streamlit viewer:
+
+```bash
+make dashboard  # or: streamlit run dashboard.py
 ```
 
 ## Architecture / execution flow

@@ -7,3 +7,5 @@ report.json
 data/benchmark_calls.jsonl
 *.egg-info/
 benchmarks/benchmark_report.json
+frontend/node_modules/
+frontend/dist/

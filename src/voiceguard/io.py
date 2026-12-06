@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -35,11 +36,10 @@ def _recover_call_id(raw: dict) -> str | None:
     return safe_id(_extract_raw_call_id(raw))
 
 
-def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
+def load_jsonl_lines(lines: Iterable[bytes]) -> list[Conversation | EvaluationResult]:
     """Load every non-blank JSONL line in order, adapting aliases and isolating invalid rows."""
     records: list[Conversation | EvaluationResult] = []
-    with Path(path).open("rb") as f:
-        for line_no, raw_bytes in enumerate(f, 1):
+    for line_no, raw_bytes in enumerate(lines, 1):
             if not raw_bytes.strip():
                 continue
             encoding = "utf-8-sig" if line_no == 1 else "utf-8"
@@ -135,6 +135,17 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                 invalid_res._dropped_empty_turns = adapted.dropped_empty_turns
                 records.append(invalid_res)
     return records
+
+
+def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
+    """Load every non-blank JSONL line from a file path."""
+    with Path(path).open("rb") as f:
+        return load_jsonl_lines(f)
+
+
+def load_jsonl_bytes(data: bytes) -> list[Conversation | EvaluationResult]:
+    """Load every non-blank JSONL line from raw bytes."""
+    return load_jsonl_lines(data.splitlines(keepends=True))
 
 
 def write_report(path: str | Path, results: list[EvaluationResult], summary: dict) -> None:

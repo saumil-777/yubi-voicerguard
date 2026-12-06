@@ -1,0 +1,46 @@
+name: VoiceGuard CI
+
+on:
+  push:
+    branches: [main, phase-1, phase-3b-temporal-invariants]
+  pull_request:
+    branches: [main, phase-1, phase-3b-temporal-invariants]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-and-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package and test dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[test]"
+      - name: Run pytest suite
+        run: pytest -q
+      - name: Run CLI sample smoke check
+        run: |
+          python -m voiceguard.cli --input data/sample_calls.jsonl --output report.json
+          python -c "import json; s=json.load(open('report.json'))['summary']; assert (s['records_total'], s['pass'], s['review'], s['fail'], s['violation_count']) == (4, 1, 2, 1, 6), s"
+      - name: Run synthetic adversarial benchmark
+        run: python benchmarks/adversarial_eval.py
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build React application
+        run: npm run build

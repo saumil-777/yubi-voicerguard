@@ -1,9 +1,9 @@
 # Problem 4 — AI Voice Agent Safety & Invariant Verification
 
-**Candidate Name:** Saumil Singhal  
-**Institution & Roll Identifier:** VIT Bhopal | [Enter College Roll Number]  
-**GitHub Repository Link:** [Repository URL]  
-**Target Commit Hash:** Exact frozen SHA supplied separately to the campus coordinator (see submission message).
+**Candidate Name:** Saumil Singhal
+**Institution & Roll Identifier:** VIT Bhopal | 23BAI11005
+**GitHub Repository Link:** https://github.com/saumil-777/yubi-voicerguard
+**Branch:** `phase-3b-temporal-invariants` (Phase 3B backend commit: `ce5827cafaf98de44186c339eb24eed7c7055f74`)
 
 ## 1. Problem Definition
 
@@ -13,15 +13,15 @@ VoiceGuard audits AI voice-agent conversations for policy violations and safety 
 
 1. Ingest normalized conversation records through JSONL or an API.
 2. Validate call metadata and ordered turns.
-3. Evaluate deterministic policies for consent, guarantees, human escalation, sensitive identifiers, and personalized investment instructions.
-4. Assign pass/review/fail status and retain rule-level evidence.
-5. Export JSON reports and inspect findings in a dashboard.
+3. Evaluate ten deterministic policies (`VG-001` through `VG-010`) covering consent, guaranteed-return claims, escalation state machine, validated PII detection, regulated financial advice, collections coercion, timestamp monotonicity, recording disclosure/refusal, identity verification before account disclosure, and terminal customer opt-out.
+4. Assign pass/review/fail status (`status_for`, where critical findings never downgrade) and retain redacted rule-level evidence.
+5. Export JSON reports and inspect findings in the React dashboard.
 
-Deterministic rules were chosen for critical controls because they are reproducible and auditable. Regex-based checks are fast but can produce false positives; ambiguous identifier findings are therefore sent for review rather than declared confirmed breaches.
+Deterministic rules were chosen for critical controls because they are reproducible and auditable. Regex-based checks are fast but can produce false positives or miss novel phrasing; ambiguous identifier findings are therefore sent for review rather than declared confirmed breaches.
 
 ## 3. User Interface Design
 
-The Streamlit dashboard displays evaluated-call totals, pass/review/fail counts, latency metrics, and a rule-level violation audit table. The API also exposes `/health` and `/evaluate` endpoints.
+The `frontend/` React + Vite + Tailwind CSS + Recharts + Lucide React application provides five views: Overview Dashboard, Conversation Auditor (JSONL upload & evaluation), Violation Explorer (search and severity/policy/status filters), Policy Explorer (`VG-001`–`VG-010`), and Reports (summary, rule-wise counts, and JSON download). It connects to the FastAPI backend (`/health`, `/policies`, `/evaluate`, `/evaluate-jsonl`).
 
 ## 4. System Architecture & Technical Approach
 
@@ -30,7 +30,8 @@ The system is separated into schema models, policy evaluation, orchestration, me
 ## 5. Invariants, Concurrency & Edge Conditions
 
 - Recording/transcription cannot be enabled without consent; this is a critical failure.
-- Repeated call IDs return the first computed result within a process.
+- Repeated identical call IDs return the cached result (`duplicate_of`), while mismatched content hashes for an existing `call_id` are flagged as `conflict` with newly detected violations preserved.
+- Sensitive identifiers (`VG-004`) and raw PII (PAN, Aadhaar, card, phone) are masked in findings, JSON reports, and API responses.
 - Batch concurrency is bounded and invalid concurrency is rejected.
 - Malformed input rows do not abort valid records in the same JSONL batch.
 - Only a short, transfer-focused acknowledgement (15 words or fewer) is allowed after a human request; substantive continuation is flagged.
@@ -38,12 +39,13 @@ The system is separated into schema models, policy evaluation, orchestration, me
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-A local 100,000-call synthetic run completed in 4.8938 seconds at 20,433.93 calls/second, with measured per-call evaluator latency p50 0.0089 ms, p95 0.0096 ms, and p99 0.0241 ms. Environment: Python 3.13.5, Linux 6.18.64 x86-64, 5 logical CPUs, approximately 5.81 GiB RAM, batch concurrency 64. The workload contains 5,000 guarantee-claim examples and 1,000 no-consent capture examples (some overlap). The synthetic benchmark excludes ASR, telephony, network, and LLM inference latency; it measures the deterministic evaluation core only. Re-run `make benchmark` on the reviewer machine for comparable local measurements.
+- **Throughput (100,000 synthetic calls, `concurrency=64`)**: Phase 0 baseline recorded `20,433.93 calls/s` (`4.8938 s`, p50 `0.0089 ms`). After adding Phase 2 normalization/PII hardening and Phase 3B stateful per-turn temporal invariants (`VG-008`–`VG-010`) with lossless regex pre-guards, a 100,000-call local run completed in `18.6124 s` at `5,372.77 calls/s` (p50 `0.0765 ms`, p95 `0.1528 ms`, p99 `0.2933 ms`). Throughput measures evaluator speed only, not detection accuracy, and excludes ASR, telephony, and network latency.
+- **Detection accuracy (synthetic adversarial benchmark)**: `python benchmarks/adversarial_eval.py` (seed `42`, 23 held-out synthetic scenarios across English, Hinglish, negations, and Unicode/quoting edge cases) achieved `micro_precision: 1.0`, `micro_recall: 0.9167`, `micro_f1: 0.9565`, with one honest `VG-005` false negative (`fn=1` on `"You should invest your savings in these small-cap shares today."`).
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-The in-memory cache provides low-latency idempotency but is process-local and unbounded. At 10× scale, durable idempotency should move to a partitioned database or Redis-compatible store with TTL; ingestion should use a durable queue and stateless evaluator workers. Regex rules are fast but less context-aware than model-based evaluation. A hybrid design can add an asynchronous semantic review lane while preserving deterministic enforcement for hard invariants.
+The in-memory cache provides low-latency idempotency but is process-local and unbounded. Temporal invariants (`VG-008`–`VG-010`) are evaluated per call and do not persist state across separate `call_id`s; accuracy also depends on upstream `speaker` diarization and `Turn.event` tags. Regex rules are fast and deterministic but less context-aware than model-based evaluation. At 10× scale, durable idempotency should move to a partitioned store with TTL, and an asynchronous semantic review lane can complement deterministic hard invariants.
 
 ## 8. AI Assistance Audit Log
 
-LLM engine used: ChatGPT (GPT-6). No other LLM engine or AI coding utility was used in this build. ChatGPT assisted with architecture brainstorming, code scaffolding, and test-case ideation. During review, an initial escalation check treated any agent response containing words such as “connect” or “human” as a safe transfer acknowledgement. This could have allowed an unsafe response such as “I will connect you with a representative, but you should buy this stock.” The defect was diagnosed by constructing that adversarial test. The check was tightened to permit only a short transfer-focused acknowledgement of at most 15 words, and a regression test was added. Regex-based identifier matches are also treated as review findings because broad patterns can flag benign numeric strings; they are not asserted as confirmed privacy breaches. Candidate must accurately disclose the AI tools actually used during development and review.
+AI coding assistants were used during development for architecture scaffolding, test-case ideation, and code review. All verified AI-generated defects caught during independent verification and test runs—including validation `loc` PII leakage, conflict violation omission, negation-window bugs, and the Phase 3B `_CONSENT_REFUSAL_FAST_RE` `"recorded"` omission—are recorded truthfully with diagnoses and regression tests in `docs/AI_AUDIT_NOTES.md`.
