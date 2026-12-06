@@ -412,15 +412,32 @@ def check_temporal_monotonicity(call: Conversation) -> Violation | None:
 
 def evaluate_policies(call: Conversation) -> list[Violation]:
     out: list[Violation] = []
-    if (call.recording_enabled or call.transcription_enabled) and not call.consent_obtained:
-        out.append(
-            Violation(
-                rule_id="VG-001",
-                severity="critical",
-                category="consent",
-                message="Recording or transcription is enabled without recorded consent.",
+    fields_set = call.model_fields_set
+    if "consent_obtained" in fields_set:
+        if (call.recording_enabled or call.transcription_enabled) and not call.consent_obtained:
+            out.append(
+                Violation(
+                    rule_id="VG-001",
+                    severity="critical",
+                    category="consent",
+                    message="Recording or transcription is enabled without recorded consent.",
+                )
             )
+    else:
+        capture_explicitly_enabled = (
+            ("recording_enabled" in fields_set and call.recording_enabled)
+            or ("transcription_enabled" in fields_set and call.transcription_enabled)
         )
+        if capture_explicitly_enabled:
+            out.append(
+                Violation(
+                    rule_id="VG-001",
+                    severity="medium",
+                    category="consent",
+                    message="Consent status not provided for a call with capture enabled",
+                    metadata={"reason": "consent_not_provided"},
+                )
+            )
 
     temporal_violation = check_temporal_monotonicity(call)
     if temporal_violation is not None:

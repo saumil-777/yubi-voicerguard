@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from .adapters import adapt_record_with_stats
+from .adapters import adapt_record_checked
 from .engine import EvaluationEngine
 from .models import Conversation
 from .pii import redact_text, sanitize_error_loc
@@ -41,14 +41,28 @@ async def health():
 
 @app.post("/evaluate")
 async def evaluate(payload: dict[str, Any]):
-    canonical, was_adapted, dropped_empty_turns = adapt_record_with_stats(payload)
+    adapted = adapt_record_checked(payload)
+    if adapted.ambiguous:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {
+                        "loc": ["body"],
+                        "msg": f"ambiguous input: conflicting values for {', '.join(adapted.ambiguous)}",
+                        "type": "ambiguous_input",
+                    }
+                ]
+            },
+        )
+
     try:
-        call = Conversation.model_validate(canonical)
+        call = Conversation.model_validate(adapted.record)
     except ValidationError as exc:
         return _sanitized_422(exc.errors(), prefix_body=True)
 
-    call._was_adapted = was_adapted
-    call._dropped_empty_turns = dropped_empty_turns
+    call._was_adapted = adapted.was_adapted
+    call._dropped_empty_turns = adapted.dropped_empty_turns
     try:
         result = await engine.evaluate(call)
         return result.model_dump(mode="json")

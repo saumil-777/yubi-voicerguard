@@ -17,6 +17,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
     seen_conflict_keys: set[tuple[str | None, str | None]] = set()
     adapted_records = 0
     dropped_empty_turns = 0
+    consent_status_unknown = 0
 
     unique_statuses: Counter[str] = Counter()
     severities: Counter[str] = Counter()
@@ -27,6 +28,8 @@ def summarize(results: list[EvaluationResult]) -> dict:
         if getattr(r, "_was_adapted", False):
             adapted_records += 1
         dropped_empty_turns += getattr(r, "_dropped_empty_turns", 0)
+        if getattr(r, "_consent_status_unknown", False):
+            consent_status_unknown += 1
         if r.status == "invalid":
             invalid += 1
         elif r.status == "error":
@@ -79,6 +82,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
         "conflict_call_ids": conflict_call_ids,
         "adapted_records": adapted_records,
         "dropped_empty_turns": dropped_empty_turns,
+        "consent_status_unknown": consent_status_unknown,
         "latency_ms": {
             "p50": round(percentile(0.50), 4),
             "p95": round(percentile(0.95), 4),

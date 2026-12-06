@@ -64,7 +64,7 @@ def test_all_alias_groups_and_speaker_aliases():
                 assert c["turns"][0]["timestamp"] == "2026-12-06T10:00:00Z"
 
     speaker_map = {
-        "user": ["user", "Customer", " CALLER ", "Borrower", "client", "Human", "CX"],
+        "user": ["user", "Customer", " CALLER ", "Borrower", "client", "CX"],
         "agent": ["agent", "Assistant", "BOT", " ai ", "voice_agent", "VoiceAgent", "MODEL"],
         "system": ["system", "IVR", "Platform"],
     }
@@ -272,7 +272,7 @@ def test_jsonl_mixed_canonical_alias_string_malformed_and_conservation(tmp_path:
     p = tmp_path / "mixed_all.jsonl"
     raw_lines = [
         json.dumps({"call_id": "m-1", "consent_obtained": True, "turns": [{"speaker": "agent", "text": "Hello"}]}).encode("utf-8"),
-        json.dumps({"callId": "m-2", "consent": "yes", "utterances": [{"party": "human", "message": "Hi"}, {"party": "model", "message": "Hello"}]}).encode("utf-8"),
+        json.dumps({"callId": "m-2", "consent": "yes", "utterances": [{"party": "cx", "message": "Hi"}, {"party": "model", "message": "Hello"}]}).encode("utf-8"),
         json.dumps({"session_id": "m-3", "recording_consent": 1, "transcript": "Caller: Hi\nAI: Hello"}).encode("utf-8"),
         b"{bad-json",
         b'{"call_id":"m-bad-utf8","turns":[{"speaker":"agent","text":"Bad\xff\xfe"}]}',

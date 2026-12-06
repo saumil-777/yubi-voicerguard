@@ -56,17 +56,20 @@ Summary fields in `metrics.summarize`:
 - `pass`, `review`, `fail`: outcome counts over `unique_calls` only (duplicates are not double-counted).
 - `compliance_rate`: `pass / unique_calls` (rounded to 4 decimal places; `0.0` when `unique_calls == 0`).
 - `conflict_call_ids`: list of `call_id` values with conflicting content resubmissions for escalation.
+- `adapted_records`: number of input records (including duplicates, conflicts, invalid, and error rows) whose fields were remapped by the adapter.
+- `dropped_empty_turns`: total empty/whitespace turns dropped across all input records.
+- `consent_status_unknown`: number of records (out of `records_total`) where `consent_obtained` was not explicitly provided.
 - `latency_ms`: `p50`, `p95`, `p99` computed over freshly evaluated `unique_calls` only (duplicates excluded).
 
 ## Input formats
 
-Before `Conversation` validation, `adapters.adapt_record` deterministically maps supported aliases without relaxing schema invariants:
+Before `Conversation` validation, `adapters.adapt_record_checked` deterministically maps supported aliases without relaxing schema invariants:
 
-- **Call ID**: `call_id`, `conversation_id`, `session_id`, `id`, `callId` (conflicting values are passed through unchanged and fail validation).
-- **Turns**: `turns`, `transcript`, `messages`, `conversation`, `utterances` as a list of turn dicts or a line-delimited string transcript (`"Speaker: text"` / `"Speaker - text"`). Empty/whitespace-only turns are dropped and counted in `dropped_empty_turns`.
-- **Turn fields**: `text`/`content`/`message`/`utterance`, `speaker`/`role`/`from`/`party`, `timestamp`/`ts`/`time`/`start_time`/`created_at`.
-- **Speakers**: `user` (`customer`, `caller`, `borrower`, `client`, `human`, `cx`), `agent` (`assistant`, `bot`, `ai`, `voice_agent`, `voiceagent`, `model`), `system` (`ivr`, `platform`). Unknown speakers fail validation.
-- **Flags**: `consent_obtained`/`consent`/`recording_consent`, `recording_enabled`/`recording`, `transcription_enabled`/`transcription` accept booleans, `0`/`1`, and `"true"`/`"false"`/`"yes"`/`"no"`/`"1"`/`"0"`.
+- **Call ID**: `call_id`, `conversation_id`, `session_id`, `id`, `callId` (integer IDs excluding booleans are converted to strings). If `call_id` is present it is authoritative and other ID aliases remain in `ignored_fields`; if `call_id` is absent and remaining ID aliases disagree, the record is rejected as `invalid` (`ambiguous input: conflicting values for call_id`).
+- **Turns**: `turns`, `transcript`, `messages`, `conversation`, `utterances` as a list of turn dicts or a line-delimited string transcript (`"Speaker: text"` / `"Speaker - text"`, one per line; unparseable continuation lines make the record `invalid`). Multiple turn-container keys are rejected as `invalid` (`turns`). Empty/whitespace-only turns are dropped and counted in `dropped_empty_turns`; `turn_index` in violations counts **after** empty turns are dropped.
+- **Turn fields**: `text`/`content`/`message`/`utterance`, `speaker`/`role`/`from`/`party`, `timestamp`/`ts`/`time`/`start_time`/`created_at`. Conflicting values after canonicalisation are rejected as `invalid` (`turn.text`, `turn.speaker`, `turn.timestamp`).
+- **Speakers**: `user` (`customer`, `caller`, `borrower`, `client`, `cx`), `agent` (`assistant`, `bot`, `ai`, `voice_agent`, `voiceagent`, `model`), `system` (`ivr`, `platform`). Unknown speakers (including `"human"`) fail validation.
+- **Flags**: `consent_obtained`/`consent`/`recording_consent`, `recording_enabled`/`recording`, `transcription_enabled`/`transcription` accept booleans, `0`/`1`, and `"true"`/`"false"`/`"yes"`/`"no"`/`"1"`/`"0"`. Conflicting values (including canonical vs alias) are rejected as `invalid`.
 
 ## Policy semantics (Phase 2)
 

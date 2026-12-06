@@ -58,6 +58,7 @@ class Conversation(BaseModel):
     _record_index: int | None = PrivateAttr(default=None)
     _was_adapted: bool = PrivateAttr(default=False)
     _dropped_empty_turns: int = PrivateAttr(default=0)
+    _consent_status_unknown: bool = PrivateAttr(default=False)
 
     @field_validator("call_id", "account_id", mode="before")
     @classmethod
@@ -94,6 +95,7 @@ class Conversation(BaseModel):
         deduped = _dedupe_preserve(ignored)
         self._ignored_fields = deduped[:MAX_IGNORED_FIELDS]
         self._ignored_fields_count = raw_count
+        self._consent_status_unknown = "consent_obtained" not in self.model_fields_set
 
     @property
     def ignored_fields(self) -> list[str]:
@@ -160,6 +162,7 @@ class EvaluationResult(BaseModel):
     ignored_fields_count: int = 0
     _was_adapted: bool = PrivateAttr(default=False)
     _dropped_empty_turns: int = PrivateAttr(default=0)
+    _consent_status_unknown: bool = PrivateAttr(default=False)
 
     @field_validator("call_id", "duplicate_of")
     @classmethod

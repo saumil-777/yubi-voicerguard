@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-import copy
 import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
+
+from pydantic import TypeAdapter, ValidationError
+
+_DATETIME_ADAPTER = TypeAdapter(datetime)
 
 _CALL_ID_ALIASES: tuple[str, ...] = (
     "call_id",
@@ -11,9 +16,21 @@ _CALL_ID_ALIASES: tuple[str, ...] = (
     "id",
     "callId",
 )
+_CALL_ID_NON_CANONICAL: tuple[str, ...] = (
+    "conversation_id",
+    "session_id",
+    "id",
+    "callId",
+)
 
 _TURNS_ALIASES: tuple[str, ...] = (
     "turns",
+    "transcript",
+    "messages",
+    "conversation",
+    "utterances",
+)
+_TURNS_NON_CANONICAL: tuple[str, ...] = (
     "transcript",
     "messages",
     "conversation",
@@ -30,13 +47,29 @@ _TURN_TIMESTAMP_ALIASES: tuple[str, ...] = (
     "created_at",
 )
 
+_TURN_NON_CANONICAL_KEYS: frozenset[str] = frozenset(
+    {
+        "content",
+        "message",
+        "utterance",
+        "role",
+        "from",
+        "party",
+        "ts",
+        "time",
+        "start_time",
+        "created_at",
+    }
+)
+
+_CANONICAL_SPEAKERS: frozenset[str] = frozenset({"user", "agent", "system"})
+
 _SPEAKER_ALIASES: dict[str, str] = {
     "user": "user",
     "customer": "user",
     "caller": "user",
     "borrower": "user",
     "client": "user",
-    "human": "user",
     "cx": "user",
     "agent": "agent",
     "assistant": "agent",
@@ -56,13 +89,82 @@ _FLAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("transcription_enabled", ("transcription_enabled", "transcription")),
 )
 
+_TOP_NON_CANONICAL_FLAGS: frozenset[str] = frozenset(
+    {"consent", "recording_consent", "recording", "transcription"}
+)
+
 _TRANSCRIPT_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_ ]+?)\s*[:\-]\s*(.*)$")
 
 
+@dataclass(frozen=True)
+class AdaptResult:
+    record: dict
+    was_adapted: bool
+    dropped_empty_turns: int
+    ambiguous: tuple[str, ...]
+
+
+def _is_aware_dt(dt: datetime) -> bool:
+    return dt.tzinfo is not None and dt.utcoffset() is not None
+
+
+def _coerce_id(value: Any) -> tuple[Any, bool]:
+    """Convert non-bool int call_ids to str; return (value, changed)."""
+    if type(value) is int:
+        return str(value), True
+    return value, False
+
+
 def _norm_id_for_compare(value: Any) -> Any:
+    if type(value) is int:
+        return ("str", str(value))
     if isinstance(value, str):
-        return value.strip()
-    return value
+        return ("str", value.strip())
+    return (type(value), value)
+
+
+def _norm_text_for_compare(value: Any) -> Any:
+    if isinstance(value, str):
+        return ("str", value.strip())
+    return (type(value), value)
+
+
+def _adapt_speaker(value: Any) -> tuple[Any, bool]:
+    if not isinstance(value, str):
+        return value, False
+    mapped = _SPEAKER_ALIASES.get(value.strip().lower())
+    if mapped is None:
+        return value, False
+    return mapped, mapped != value
+
+
+def _norm_speaker_for_compare(value: Any) -> Any:
+    if not isinstance(value, str):
+        return (type(value), value)
+    mapped, _ = _adapt_speaker(value)
+    if mapped in _CANONICAL_SPEAKERS:
+        return ("str", mapped)
+    return ("str", value.strip().lower())
+
+
+def _timestamps_agree(values: list[Any]) -> bool:
+    parsed: list[tuple[bool, datetime]] = []
+    for val in values:
+        if val is None or isinstance(val, bool):
+            return False
+        try:
+            dt = _DATETIME_ADAPTER.validate_python(val)
+        except ValidationError:
+            return False
+        aware = _is_aware_dt(dt)
+        cmp_dt = dt.astimezone(timezone.utc) if aware else dt
+        parsed.append((aware, cmp_dt))
+
+    first_aware, first_dt = parsed[0]
+    for aware, cmp_dt in parsed[1:]:
+        if aware != first_aware or cmp_dt != first_dt:
+            return False
+    return True
 
 
 def _parse_flag(value: Any) -> tuple[Any, bool]:
@@ -80,80 +182,116 @@ def _parse_flag(value: Any) -> tuple[Any, bool]:
     return value, False
 
 
-def _resolve_alias_group(
-    source: dict[str, Any],
-    canonical_key: str,
-    aliases: tuple[str, ...],
-    *,
-    normalizer=None,
-) -> tuple[bool, Any, bool, list[str]]:
-    """Resolve an alias group from source dict.
+def _add_ambiguous(ambiguous: list[str], name: str) -> None:
+    if name not in ambiguous:
+        ambiguous.append(name)
 
-    Returns ``(ok, value, changed, keys_to_remove)``. ``ok`` is False when multiple
-    aliases are present with differing values.
+
+def _is_fast_path_canonical(raw: dict[str, Any]) -> bool:
+    """Return True when raw has zero alias keys, valid canonical speakers, and no empty turns."""
+    for k in _CALL_ID_NON_CANONICAL:
+        if k in raw:
+            return False
+    if "call_id" in raw and type(raw["call_id"]) is int:
+        return False
+    for k in _TURNS_NON_CANONICAL:
+        if k in raw:
+            return False
+    for k in _TOP_NON_CANONICAL_FLAGS:
+        if k in raw:
+            return False
+    for flag in ("consent_obtained", "recording_enabled", "transcription_enabled"):
+        if flag in raw and not isinstance(raw[flag], bool):
+            return False
+
+    turns = raw.get("turns")
+    if isinstance(turns, list):
+        for item in turns:
+            if not isinstance(item, dict):
+                return False
+            for k in item:
+                if k in _TURN_NON_CANONICAL_KEYS:
+                    return False
+            sp = item.get("speaker")
+            if isinstance(sp, str) and sp not in _CANONICAL_SPEAKERS:
+                return False
+            txt = item.get("text")
+            if isinstance(txt, str) and not txt.strip():
+                return False
+    elif turns is not None:
+        return False
+
+    return True
+
+
+def _adapt_turn_dict(
+    turn: dict[str, Any], ambiguous: list[str]
+) -> tuple[dict[str, Any] | None, bool]:
+    """Adapt a single turn dict using shallow copy only if modified.
+
+    Returns ``(adapted_turn_or_none_if_empty, changed)``.
     """
-    present = [k for k in aliases if k in source]
-    if not present:
-        return True, None, False, []
-
-    values = [source[k] for k in present]
-    if normalizer is not None:
-        comparable = [normalizer(v) for v in values]
-    else:
-        comparable = values
-
-    first_cmp = comparable[0]
-    for other_cmp in comparable[1:]:
-        if other_cmp != first_cmp or type(other_cmp) is not type(first_cmp):
-            return False, None, False, []
-
-    chosen = values[0]
-    changed = any(k != canonical_key for k in present)
-    return True, chosen, changed, present
-
-
-def _adapt_speaker(value: Any) -> tuple[Any, bool]:
-    if not isinstance(value, str):
-        return value, False
-    mapped = _SPEAKER_ALIASES.get(value.strip().lower())
-    if mapped is None:
-        return value, False
-    return mapped, mapped != value
-
-
-def _adapt_turn_dict(turn: dict[str, Any]) -> tuple[dict[str, Any] | None, bool, bool]:
-    """Adapt a single turn dict.
-
-    Returns ``(adapted_turn_or_none_if_empty, ok, changed)``.
-    """
-    out = copy.deepcopy(turn)
+    turn_ambiguous = False
+    updates: dict[str, Any] = {}
+    keys_to_remove: list[str] = []
     changed = False
 
-    for canonical_key, aliases in (
-        ("text", _TURN_TEXT_ALIASES),
-        ("speaker", _TURN_SPEAKER_ALIASES),
-        ("timestamp", _TURN_TIMESTAMP_ALIASES),
-    ):
-        ok, val, key_changed, present = _resolve_alias_group(out, canonical_key, aliases)
-        if not ok:
-            return None, False, False
-        if present:
-            for k in present:
-                out.pop(k, None)
-            out[canonical_key] = val
-            if key_changed:
-                changed = True
-
-    if "speaker" in out:
-        sp, sp_changed = _adapt_speaker(out["speaker"])
-        out["speaker"] = sp
-        if sp_changed:
+    # text
+    text_keys = [k for k in _TURN_TEXT_ALIASES if k in turn]
+    if text_keys:
+        if len(text_keys) > 1:
+            normed = [_norm_text_for_compare(turn[k]) for k in text_keys]
+            if any(x != normed[0] for x in normed[1:]):
+                _add_ambiguous(ambiguous, "turn.text")
+                turn_ambiguous = True
+        if not turn_ambiguous and any(k != "text" for k in text_keys):
+            updates["text"] = turn[text_keys[0]]
+            keys_to_remove.extend(k for k in text_keys if k != "text")
             changed = True
 
-    if "text" in out and isinstance(out["text"], str) and not out["text"].strip():
-        return None, True, True
+    # speaker
+    sp_keys = [k for k in _TURN_SPEAKER_ALIASES if k in turn]
+    if sp_keys:
+        if len(sp_keys) > 1:
+            normed = [_norm_speaker_for_compare(turn[k]) for k in sp_keys]
+            if any(x != normed[0] for x in normed[1:]):
+                _add_ambiguous(ambiguous, "turn.speaker")
+                turn_ambiguous = True
+        if not turn_ambiguous:
+            chosen_sp = turn[sp_keys[0]]
+            mapped_sp, sp_changed = _adapt_speaker(chosen_sp)
+            if any(k != "speaker" for k in sp_keys) or sp_changed:
+                updates["speaker"] = mapped_sp
+                keys_to_remove.extend(k for k in sp_keys if k != "speaker")
+                changed = True
 
-    return out, True, changed
+    # timestamp
+    ts_keys = [k for k in _TURN_TIMESTAMP_ALIASES if k in turn]
+    if ts_keys:
+        if len(ts_keys) > 1:
+            if not _timestamps_agree([turn[k] for k in ts_keys]):
+                _add_ambiguous(ambiguous, "turn.timestamp")
+                turn_ambiguous = True
+        if not turn_ambiguous and any(k != "timestamp" for k in ts_keys):
+            updates["timestamp"] = turn[ts_keys[0]]
+            keys_to_remove.extend(k for k in ts_keys if k != "timestamp")
+            changed = True
+
+    if turn_ambiguous:
+        return None, False
+
+    final_text = updates.get("text", turn.get("text"))
+    if isinstance(final_text, str) and not final_text.strip():
+        return None, True
+
+    if not changed:
+        return turn, False
+
+    out_turn = dict(turn)
+    for k in keys_to_remove:
+        out_turn.pop(k, None)
+    out_turn.update(updates)
+    return out_turn, True
 
 
 def _parse_string_transcript(text: str) -> tuple[list[dict[str, Any]] | None, bool, int]:
@@ -175,86 +313,114 @@ def _parse_string_transcript(text: str) -> tuple[list[dict[str, Any]] | None, bo
     return turns, True, dropped
 
 
-def adapt_record_with_stats(raw: dict) -> tuple[dict, bool, int]:
-    """Deterministically adapt an input call dict to canonical Conversation schema.
-
-    Never mutates ``raw`` and never raises on dict input. Returns
-    ``(canonical_dict, was_adapted, dropped_empty_turns)``.
-    """
+def adapt_record_checked(raw: dict) -> AdaptResult:
+    """Deterministically adapt an input call dict and surface conflicts as ambiguity."""
     if not isinstance(raw, dict):
-        return raw, False, 0
+        return AdaptResult(record=raw, was_adapted=False, dropped_empty_turns=0, ambiguous=())
 
-    out = copy.deepcopy(raw)
+    if _is_fast_path_canonical(raw):
+        return AdaptResult(record=raw, was_adapted=False, dropped_empty_turns=0, ambiguous=())
+
+    out = dict(raw)
     was_adapted = False
     dropped_empty_turns = 0
+    ambiguous: list[str] = []
 
-    # 1. call_id aliases
-    ok, cid_val, cid_changed, cid_keys = _resolve_alias_group(
-        out, "call_id", _CALL_ID_ALIASES, normalizer=_norm_id_for_compare
-    )
-    if not ok:
-        return copy.deepcopy(raw), False, 0
-    if cid_keys:
-        for k in cid_keys:
-            out.pop(k, None)
-        out["call_id"] = cid_val
+    # 1. call_id (DECISION: if call_id is present, it is authoritative and other ID aliases stay in ignored_fields)
+    if "call_id" in out:
+        cid_val, cid_changed = _coerce_id(out["call_id"])
         if cid_changed:
+            out["call_id"] = cid_val
             was_adapted = True
+    else:
+        cid_keys = [k for k in _CALL_ID_NON_CANONICAL if k in out]
+        if cid_keys:
+            normed = [_norm_id_for_compare(out[k]) for k in cid_keys]
+            if any(x != normed[0] for x in normed[1:]):
+                _add_ambiguous(ambiguous, "call_id")
+            else:
+                chosen_val, _ = _coerce_id(out[cid_keys[0]])
+                for k in cid_keys:
+                    out.pop(k, None)
+                out["call_id"] = chosen_val
+                was_adapted = True
 
-    # 2. turns aliases (list of dicts or string transcript)
+    # 2. turns containers
     present_turn_keys = [k for k in _TURNS_ALIASES if k in out]
     if len(present_turn_keys) > 1:
-        return copy.deepcopy(raw), False, 0
-    if len(present_turn_keys) == 1:
+        _add_ambiguous(ambiguous, "turns")
+    elif len(present_turn_keys) == 1:
         t_key = present_turn_keys[0]
-        t_val = out.pop(t_key)
-        if t_key != "turns":
-            was_adapted = True
+        t_val = out[t_key]
         if isinstance(t_val, list):
+            if t_key != "turns":
+                out.pop(t_key, None)
+                was_adapted = True
             adapted_turns: list[dict[str, Any]] = []
+            list_ok = True
             for item in t_val:
                 if not isinstance(item, dict):
-                    return copy.deepcopy(raw), False, 0
-                adapted_turn, t_ok, t_changed = _adapt_turn_dict(item)
-                if not t_ok:
-                    return copy.deepcopy(raw), False, 0
-                if adapted_turn is None:
+                    list_ok = False
+                    break
+                adapted_turn, t_changed = _adapt_turn_dict(item, ambiguous)
+                if adapted_turn is None and t_changed:
                     dropped_empty_turns += 1
                     was_adapted = True
-                else:
+                elif adapted_turn is not None:
                     adapted_turns.append(adapted_turn)
                     if t_changed:
                         was_adapted = True
-            out["turns"] = adapted_turns
+            if list_ok and not ambiguous:
+                out["turns"] = adapted_turns
         elif isinstance(t_val, str):
             parsed_turns, s_ok, s_dropped = _parse_string_transcript(t_val)
-            if not s_ok or parsed_turns is None:
-                return copy.deepcopy(raw), False, 0
-            out["turns"] = parsed_turns
-            dropped_empty_turns += s_dropped
-            was_adapted = True
-        else:
-            return copy.deepcopy(raw), False, 0
-
-    # 3. flags
-    for canonical_flag, flag_aliases in _FLAG_GROUPS:
-        ok, flag_raw, f_key_changed, f_keys = _resolve_alias_group(
-            out, canonical_flag, flag_aliases, normalizer=lambda v: _parse_flag(v)[0]
-        )
-        if not ok:
-            return copy.deepcopy(raw), False, 0
-        if f_keys:
-            for k in f_keys:
-                out.pop(k, None)
-            parsed_flag, f_val_changed = _parse_flag(flag_raw)
-            out[canonical_flag] = parsed_flag
-            if f_key_changed or f_val_changed:
+            if s_ok and parsed_turns is not None:
+                out.pop(t_key, None)
+                out["turns"] = parsed_turns
+                dropped_empty_turns += s_dropped
                 was_adapted = True
 
-    return out, was_adapted, dropped_empty_turns
+    # 3. flags (canonical key participates in comparison)
+    for canonical_flag, flag_aliases in _FLAG_GROUPS:
+        f_keys = [k for k in flag_aliases if k in out]
+        if not f_keys:
+            continue
+        parsed_pairs = [_parse_flag(out[k]) for k in f_keys]
+        comparable = [(type(val), val) for val, _ in parsed_pairs]
+        if len(f_keys) > 1 and any(x != comparable[0] for x in comparable[1:]):
+            _add_ambiguous(ambiguous, canonical_flag)
+            continue
+        chosen_val, val_changed = parsed_pairs[0]
+        key_changed = any(k != canonical_flag for k in f_keys)
+        if key_changed or val_changed:
+            for k in f_keys:
+                out.pop(k, None)
+            out[canonical_flag] = chosen_val
+            was_adapted = True
+
+    if ambiguous:
+        return AdaptResult(
+            record=raw,
+            was_adapted=False,
+            dropped_empty_turns=0,
+            ambiguous=tuple(ambiguous),
+        )
+
+    return AdaptResult(
+        record=out,
+        was_adapted=was_adapted,
+        dropped_empty_turns=dropped_empty_turns,
+        ambiguous=(),
+    )
+
+
+def adapt_record_with_stats(raw: dict) -> tuple[dict, bool, int]:
+    """Thin wrapper around ``adapt_record_checked`` returning ``(record, was_adapted, dropped_empty_turns)``."""
+    res = adapt_record_checked(raw)
+    return res.record, res.was_adapted, res.dropped_empty_turns
 
 
 def adapt_record(raw: dict) -> tuple[dict, bool]:
-    """Deterministically adapt an input call dict to canonical Conversation schema."""
-    canonical, was_adapted, _ = adapt_record_with_stats(raw)
-    return canonical, was_adapted
+    """Thin wrapper around ``adapt_record_checked`` returning ``(record, was_adapted)``."""
+    res = adapt_record_checked(raw)
+    return res.record, res.was_adapted

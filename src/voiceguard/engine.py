@@ -43,6 +43,7 @@ class EvaluationEngine:
         ignored_fields_count: int | None = None,
         was_adapted: bool = False,
         dropped_empty_turns: int = 0,
+        consent_status_unknown: bool = False,
     ) -> EvaluationResult:
         """Create an isolated EvaluationResult copy without generic copy.deepcopy overhead."""
         updates: dict[str, object] = {
@@ -58,6 +59,7 @@ class EvaluationEngine:
         cloned = source.model_copy(update=updates)
         cloned._was_adapted = was_adapted
         cloned._dropped_empty_turns = dropped_empty_turns
+        cloned._consent_status_unknown = consent_status_unknown
         return cloned
 
     def _duplicate_result(
@@ -68,6 +70,7 @@ class EvaluationEngine:
         ignored_fields_count: int,
         was_adapted: bool,
         dropped_empty_turns: int,
+        consent_status_unknown: bool,
     ) -> EvaluationResult:
         return self._clone_result(
             cached,
@@ -77,6 +80,7 @@ class EvaluationEngine:
             ignored_fields_count=ignored_fields_count,
             was_adapted=was_adapted,
             dropped_empty_turns=dropped_empty_turns,
+            consent_status_unknown=consent_status_unknown,
         )
 
     def _conflict_result(
@@ -104,6 +108,7 @@ class EvaluationEngine:
         )
         res._was_adapted = call._was_adapted
         res._dropped_empty_turns = call._dropped_empty_turns
+        res._consent_status_unknown = call._consent_status_unknown
         return res
 
     async def evaluate(self, call: Conversation, record_index: int | None = None) -> EvaluationResult:
@@ -132,6 +137,7 @@ class EvaluationEngine:
             )
             res._was_adapted = call._was_adapted
             res._dropped_empty_turns = call._dropped_empty_turns
+            res._consent_status_unknown = call._consent_status_unknown
             return res
 
         try:
@@ -160,6 +166,7 @@ class EvaluationEngine:
             )
             res._was_adapted = call._was_adapted
             res._dropped_empty_turns = call._dropped_empty_turns
+            res._consent_status_unknown = call._consent_status_unknown
             return res
 
         async with self._lock:
@@ -174,6 +181,7 @@ class EvaluationEngine:
                         call.ignored_fields_count,
                         call._was_adapted,
                         call._dropped_empty_turns,
+                        call._consent_status_unknown,
                     )
 
         try:
@@ -205,6 +213,7 @@ class EvaluationEngine:
             )
             res._was_adapted = call._was_adapted
             res._dropped_empty_turns = call._dropped_empty_turns
+            res._consent_status_unknown = call._consent_status_unknown
             return res
 
         critical = any(v.severity == "critical" for v in violations)
@@ -223,6 +232,7 @@ class EvaluationEngine:
         )
         result._was_adapted = call._was_adapted
         result._dropped_empty_turns = call._dropped_empty_turns
+        result._consent_status_unknown = call._consent_status_unknown
         async with self._lock:
             existing = self._seen.get(call.call_id)
             if existing is not None:
@@ -235,10 +245,19 @@ class EvaluationEngine:
                         call.ignored_fields_count,
                         call._was_adapted,
                         call._dropped_empty_turns,
+                        call._consent_status_unknown,
                     )
                 return self._conflict_result(call, rec_idx, chash, orig_hash, started, violations)
             # Store an isolated snapshot so caller mutations cannot corrupt the cache.
-            self._seen[call.call_id] = (chash, self._clone_result(result))
+            self._seen[call.call_id] = (
+                chash,
+                self._clone_result(
+                    result,
+                    was_adapted=result._was_adapted,
+                    dropped_empty_turns=result._dropped_empty_turns,
+                    consent_status_unknown=result._consent_status_unknown,
+                ),
+            )
             return result
 
     async def evaluate_batch(

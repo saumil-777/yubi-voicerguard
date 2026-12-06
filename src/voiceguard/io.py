@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .adapters import adapt_record_with_stats
+from .adapters import adapt_record_checked
 from .models import Conversation, EvaluationResult
 from .pii import call_id_ref, redact_text, safe_id, sanitize_error_loc
 from .policies import POLICY_VERSION
@@ -22,6 +22,8 @@ def _short_validation_error(exc: ValidationError) -> str:
 
 def _extract_raw_call_id(raw: dict) -> str | None:
     cid = raw.get("call_id")
+    if type(cid) is int:
+        return str(cid)[:128]
     if isinstance(cid, str):
         stripped = cid.strip()
         if stripped:
@@ -93,12 +95,29 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                 )
                 continue
 
-            canonical, was_adapted, dropped_empty_turns = adapt_record_with_stats(raw)
+            adapted = adapt_record_checked(raw)
+            if adapted.ambiguous:
+                raw_cid = _extract_raw_call_id(raw)
+                records.append(
+                    EvaluationResult(
+                        record_index=line_no,
+                        line=line_no,
+                        call_id=safe_id(raw_cid),
+                        call_id_ref=call_id_ref(raw_cid),
+                        status="invalid",
+                        content_hash=None,
+                        policy_version=POLICY_VERSION,
+                        error=f"ambiguous input: conflicting values for {', '.join(adapted.ambiguous)}",
+                    )
+                )
+                continue
+
+            canonical = adapted.record
             try:
                 call = Conversation.model_validate(canonical)
                 call._record_index = line_no
-                call._was_adapted = was_adapted
-                call._dropped_empty_turns = dropped_empty_turns
+                call._was_adapted = adapted.was_adapted
+                call._dropped_empty_turns = adapted.dropped_empty_turns
                 records.append(call)
             except ValidationError as exc:
                 raw_cid = _extract_raw_call_id(canonical)
@@ -112,8 +131,8 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                     policy_version=POLICY_VERSION,
                     error=_short_validation_error(exc),
                 )
-                invalid_res._was_adapted = was_adapted
-                invalid_res._dropped_empty_turns = dropped_empty_turns
+                invalid_res._was_adapted = adapted.was_adapted
+                invalid_res._dropped_empty_turns = adapted.dropped_empty_turns
                 records.append(invalid_res)
     return records
 
