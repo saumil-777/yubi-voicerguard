@@ -10,7 +10,7 @@ report_path = Path("report.json")
 if not report_path.exists():
     st.info("Run `make run` to generate report.json, then refresh this dashboard.")
     st.stop()
-data = json.loads(report_path.read_text())
+data = json.loads(report_path.read_text(encoding="utf-8"))
 s = data["summary"]
 a, b, c, d = st.columns(4)
 a.metric("Calls evaluated", s.get("total_calls", 0))

@@ -17,6 +17,7 @@ def summarize(results: list[EvaluationResult]) -> dict:
 
     unique_statuses: Counter[str] = Counter()
     severities: Counter[str] = Counter()
+    conflict_severities: Counter[str] = Counter()
     fresh_latencies: list[float] = []
 
     for r in results:
@@ -29,6 +30,9 @@ def summarize(results: list[EvaluationResult]) -> dict:
             if r.call_id is not None and r.call_id not in seen_conflict_ids:
                 seen_conflict_ids.add(r.call_id)
                 conflict_call_ids.append(r.call_id)
+            for v in r.violations:
+                severities[v.severity] += 1
+                conflict_severities[v.severity] += 1
         elif r.duplicate_of is not None:
             duplicates += 1
         else:
@@ -60,6 +64,9 @@ def summarize(results: list[EvaluationResult]) -> dict:
         "fail": unique_statuses["fail"],
         "violation_count": sum(severities.values()),
         "severity_counts": dict(severities),
+        "critical_findings": severities.get("critical", 0),
+        "conflict_violation_count": sum(conflict_severities.values()),
+        "conflict_severity_counts": dict(conflict_severities),
         "compliance_rate": round(pass_count / unique_calls, 4) if unique_calls else 0.0,
         "conflict_call_ids": conflict_call_ids,
         "latency_ms": {

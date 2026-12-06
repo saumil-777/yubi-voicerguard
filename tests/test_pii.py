@@ -140,3 +140,44 @@ def test_multiple_distinct_pii_in_single_agent_turn():
     assert "**** **** 0124" in evidences
     assert "******234F" in evidences
     assert any(e and e.endswith("3210") and "*" in e for e in evidences)
+
+
+def test_m2_unicode_decimal_digits_and_non_decimal_numerics():
+    from voiceguard.pii import is_valid_luhn, is_valid_verhoeff
+
+    # Devanagari decimal digits for Verhoeff-valid Aadhaar 2345 6789 0124
+    devanagari_aadhaar = "\u0968\u0969\u096a\u096b \u096c\u096d\u096e\u096f \u0966\u0967\u0968\u096a"
+    res_aadhaar = asyncio.run(
+        EvaluationEngine().evaluate(_agent_call(f"Your Aadhaar is {devanagari_aadhaar}.", call_id="m2-aadhaar"))
+    )
+    assert len(_vg004(res_aadhaar)) == 1
+    assert devanagari_aadhaar not in json.dumps(res_aadhaar.model_dump(mode="json"))
+
+    # Fullwidth/Arabic-Indic Unicode decimal digits in Luhn-valid card 4111111111111111
+    arabic_card = "\u0664\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661"
+    res_card = asyncio.run(
+        EvaluationEngine().evaluate(_agent_call(f"Your card is {arabic_card}.", call_id="m2-card"))
+    )
+    assert len(_vg004(res_card)) == 1
+    assert arabic_card not in json.dumps(res_card.model_dump(mode="json"))
+
+    # Mixed ASCII + Devanagari digits in Verhoeff-valid Aadhaar
+    mixed_aadhaar = "2345 \u096c\u096d\u096e\u096f 0124"
+    res_mixed = asyncio.run(
+        EvaluationEngine().evaluate(_agent_call(f"Your Aadhaar is {mixed_aadhaar}.", call_id="m2-mixed"))
+    )
+    assert len(_vg004(res_mixed)) == 1
+    assert mixed_aadhaar not in json.dumps(res_mixed.model_dump(mode="json"))
+
+    # Invalid Unicode numeric characters that are NOT decimal digits (must never crash or match)
+    non_decimal_samples = [
+        "\u00b2\u00b3\u2074\u2075 \u2076\u2077\u2078\u2079 \u2070\u00b9\u00b2\u2074",  # superscripts
+        "\u2463\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460\u2460",  # circled
+        "\u00bd\u00bc\u2155\u2160\u2161\u2162\u2163\u2164\u2165\u2166\u2167\u2168",  # fractions + Roman
+    ]
+    for idx, sample in enumerate(non_decimal_samples):
+        assert is_valid_luhn(sample) is False
+        assert is_valid_verhoeff(sample) is False
+        res = asyncio.run(EvaluationEngine().evaluate(_agent_call(f"Ref {sample}.", call_id=f"m2-bad-{idx}")))
+        assert _vg004(res) == []
+        assert res.status == "pass"

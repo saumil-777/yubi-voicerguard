@@ -65,6 +65,11 @@ CONFUSABLES: dict[str, str] = {
     "\u03c1": "p",  # ρ
     "\u03c5": "y",  # υ
     "\u03c7": "x",  # χ
+    # Curly / fullwidth / modifier apostrophes -> ASCII apostrophe
+    "\u2019": "'",  # ’
+    "\u2018": "'",  # ‘
+    "\u02bc": "'",  # ʼ
+    "\uff07": "'",  # ＇
 }
 
 _CONFUSABLES_TABLE = str.maketrans(CONFUSABLES)

@@ -109,6 +109,25 @@ def test_jsonl_invalid_utf8_line_isolated(tmp_path: Path):
     )
 
 
+def test_m3_utf8_bom_first_record_accepted_with_invalid_line_isolation(tmp_path: Path):
+    p = tmp_path / "bom_mixed.jsonl"
+    raw_content = (
+        b"\xef\xbb\xbf"
+        b'{"call_id":"bom-1","consent_obtained":true,"turns":[{"speaker":"agent","text":"Hello"}]}\n'
+        b'{"call_id":"bom-bad","turns":[{"speaker":"agent","text":"Bad \xff\xfe"}]}\n'
+        b'{"call_id":"bom-3","consent_obtained":true,"turns":[{"speaker":"agent","text":"Goodbye"}]}\n'
+    )
+    p.write_bytes(raw_content)
+
+    records = load_jsonl(p)
+    assert len(records) == 3
+    results = asyncio.run(EvaluationEngine().evaluate_batch(records))
+    assert [r.record_index for r in results] == [1, 2, 3]
+    assert [r.status for r in results] == ["pass", "invalid", "pass"]
+    assert results[0].call_id == "bom-1"
+    assert results[2].call_id == "bom-3"
+
+
 def test_mixed_batch_invariants_500_plus(tmp_path: Path, monkeypatch):
     from voiceguard.normalize import normalize
 

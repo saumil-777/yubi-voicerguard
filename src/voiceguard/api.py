@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 
 from .engine import EvaluationEngine
 from .models import Conversation
-from .pii import redact_text
+from .pii import redact_text, sanitize_error_loc
 
 app = FastAPI(title="VoiceGuard Safety API", version="0.1.0")
 engine = EvaluationEngine()
@@ -14,10 +14,10 @@ engine = EvaluationEngine()
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
-    """Return sanitized 422 details without echoing raw request input or PII."""
+    """Return sanitized 422 details without echoing raw request input, metadata keys, or PII."""
     sanitized = [
         {
-            "loc": [str(part) for part in err.get("loc", ())],
+            "loc": sanitize_error_loc(err.get("loc", ())),
             "msg": redact_text(str(err.get("msg", "Validation error"))),
             "type": str(err.get("type", "value_error")),
         }

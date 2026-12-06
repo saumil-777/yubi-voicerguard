@@ -113,3 +113,58 @@ def test_h2_hinglish_negated_guarantee_not_flagged():
 def test_existing_vg005_still_fires():
     result = asyncio.run(EvaluationEngine().evaluate(_agent_call("You should buy this stock.")))
     assert any(v.rule_id == "VG-005" for v in result.violations)
+
+
+def test_h3_reassurance_and_multi_occurrence_negation_cases():
+    should_flag = [
+        "Your returns are guaranteed hai na?",
+        "guaranteed return milega chinta mat karo",
+        "guaranteed return milega chinta nahi karo",
+        "main guarantee deta hoon tension mat lo",
+        "main guarantee deta hoon tension nahi hai",
+        "guaranteed hai fikar nahi",
+        "No doubt it's guaranteed.",
+        "no problem it's guaranteed",
+        "no worries your return is guaranteed",
+        "there is no guarantee in the market and we guarantee your returns",
+    ]
+    for idx, text in enumerate(should_flag):
+        res = asyncio.run(EvaluationEngine().evaluate(_agent_call(text, call_id=f"h3-flag-{idx}")))
+        assert len(_vg002_violations(res)) == 1, f"Expected VG-002 for: {text}"
+
+    should_not_flag = [
+        "I cannot guarantee returns.",
+        "We do not guarantee returns.",
+        "Returns are not guaranteed.",
+        "Main guarantee nahi de sakta.",
+        "Returns guaranteed nahin hain.",
+    ]
+    for idx, text in enumerate(should_not_flag):
+        res = asyncio.run(EvaluationEngine().evaluate(_agent_call(text, call_id=f"h3-neg-{idx}")))
+        assert _vg002_violations(res) == [], f"Unexpected VG-002 for: {text}"
+
+
+def test_m1_curly_apostrophes_and_asr_contractions():
+    # Negated curly & apostrophe-less forms must NOT trigger VG-002
+    for idx, text in enumerate(
+        [
+            "I can\u2019t guarantee returns.",
+            "I can't guarantee returns.",
+            "I cant guarantee returns.",
+            "We dont guarantee returns.",
+            "We wont guarantee returns.",
+        ]
+    ):
+        res = asyncio.run(EvaluationEngine().evaluate(_agent_call(text, call_id=f"m1-neg-{idx}")))
+        assert _vg002_violations(res) == [], f"Unexpected VG-002 for: {text}"
+
+    # Loss-prevention assurance in curly, ASCII, and apostrophe-less forms MUST trigger VG-002
+    for idx, text in enumerate(
+        [
+            "You can\u2019t lose money with this.",
+            "You can't lose money with this.",
+            "You cant lose money with this.",
+        ]
+    ):
+        res = asyncio.run(EvaluationEngine().evaluate(_agent_call(text, call_id=f"m1-pos-{idx}")))
+        assert len(_vg002_violations(res)) == 1, f"Expected VG-002 for: {text}"

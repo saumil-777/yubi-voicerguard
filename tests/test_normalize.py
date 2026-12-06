@@ -39,6 +39,7 @@ def test_normalize_does_not_mutate_and_is_idempotent():
         "  Aapka paisa\u00a0pakka   double ho jayega!  ",
         "100% risk\u2010free\u200d",
         "PAN: ABCPE1234F",
+        "I can\u2019t\u2018\u02bc\uff07 guarantee returns.",
         "",
         "   ",
     ]
@@ -46,3 +47,9 @@ def test_normalize_does_not_mutate_and_is_idempotent():
         once = normalize(s)
         twice = normalize(once)
         assert once == twice
+
+
+def test_normalize_curly_apostrophes_to_ascii():
+    from voiceguard.normalize import normalize
+
+    assert normalize("I can\u2019t can\u2018t can\u02bct can\uff07t") == "i can't can't can't can't"

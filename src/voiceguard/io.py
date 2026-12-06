@@ -6,14 +6,15 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .models import Conversation, EvaluationResult
+from .pii import redact_text, sanitize_error_loc
 from .policies import POLICY_VERSION
 
 
 def _short_validation_error(exc: ValidationError) -> str:
     parts: list[str] = []
     for err in exc.errors()[:3]:
-        loc = ".".join(str(x) for x in err.get("loc", ()))
-        msg = err.get("msg", "validation error")
+        loc = ".".join(sanitize_error_loc(err.get("loc", ())))
+        msg = redact_text(str(err.get("msg", "validation error")))
         parts.append(f"{loc}: {msg}" if loc else msg)
     return "; ".join(parts) or "Schema validation failed"
 
@@ -34,8 +35,9 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
         for line_no, raw_bytes in enumerate(f, 1):
             if not raw_bytes.strip():
                 continue
+            encoding = "utf-8-sig" if line_no == 1 else "utf-8"
             try:
-                line = raw_bytes.decode("utf-8")
+                line = raw_bytes.decode(encoding)
             except UnicodeDecodeError as exc:
                 records.append(
                     EvaluationResult(

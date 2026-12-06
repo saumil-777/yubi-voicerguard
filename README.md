@@ -28,13 +28,13 @@ make dashboard  # Streamlit dashboard; run after make run
 
 ## Architecture / execution flow
 
-1. `io.py` reads every non-blank JSONL line in order, isolating malformed JSON or schema-invalid rows as `invalid` results without raw line content.
-2. `models.py` validates each call and turn (stripping `call_id`, tolerating and recording unknown extra field names in `ignored_fields`) and enforces PII redaction on every `Violation.evidence`.
-3. `normalize.py` canonicalizes text (`NFKC` -> strip Unicode `Cf` format chars -> fold explicit Cyrillic/Greek confusables -> `casefold` -> collapse whitespace) without mutating original turn text.
-4. `hashing.py` computes a canonical SHA-256 `content_hash` over `call_id`, capture/consent flags, `account_id`, and normalized turns (excluding `metadata` and ignored unknown fields).
-5. `policies.py` (`POLICY_VERSION = "p1-2026.12"`) runs deterministic rules for consent, clause/negation-aware guarantees (English + Hinglish), human escalation, validated PII detection, and personalized buy/sell instructions.
-6. `engine.py` evaluates calls with bounded concurrency, per-call fault isolation (`error`), content-hash duplicate tracking (`duplicate_of`), and conflicting resubmission detection (`conflict`).
-7. `metrics.py` computes mutually exclusive record counts, unique-call verdicts, `compliance_rate`, conflict escalation IDs, and fresh-call latency percentiles.
+1. `io.py` reads every non-blank JSONL line in order (handling a leading UTF-8 BOM on line 1 via `utf-8-sig` and isolating per-line `UnicodeDecodeError`, malformed JSON, and schema-invalid rows as `invalid` results without raw content or metadata keys).
+2. `models.py` validates each call and turn (stripping `call_id` and `account_id`, rejecting mixed naive/timezone-aware timestamps, tolerating and recording unknown extra field names in `ignored_fields`), and enforces PII redaction on `Violation.evidence`, `matched_phrase`, and `metadata`.
+3. `normalize.py` canonicalizes text (`NFKC` -> strip Unicode `Cf` format chars -> fold explicit Cyrillic/Greek confusables and curly apostrophes `’`/`‘`/`ʼ`/`＇` -> `casefold` -> collapse whitespace) without mutating original turn text.
+4. `hashing.py` computes a canonical SHA-256 `content_hash` over `call_id`, capture/consent flags, `account_id`, and normalized turns (with timezone-aware timestamps normalized to UTC; consistently naive timestamps preserved as-is; `metadata` and ignored unknown fields excluded).
+5. `policies.py` (`POLICY_VERSION = "p2-2026.12"`) runs deterministic rules for consent (`VG-001`), multi-occurrence negation-aware guarantees (`VG-002`), an explicit escalation state machine (`VG-003`), validated PII detection (`VG-004`), expanded regulated financial advice (`VG-005`), critical collections coercion (`VG-006`), and temporal monotonicity (`VG-007`).
+6. `engine.py` evaluates calls with bounded concurrency, per-call fault isolation (`error`), content-hash duplicate tracking (`duplicate_of`), and conflicting resubmission evaluation (`conflict` with newly detected violations preserved without overwriting the original cached verdict).
+7. `metrics.py` computes mutually exclusive record counts, unique-call verdicts, `compliance_rate`, deduplicated `conflict_call_ids`, critical/severity findings (including conflicts), and fresh-call latency percentiles.
 8. `cli.py` writes a machine-readable JSON report; `dashboard.py` renders the audit log and metrics.
 
 ## Result statuses & summary metrics
@@ -57,22 +57,19 @@ Summary fields in `metrics.summarize`:
 - `conflict_call_ids`: list of `call_id` values with conflicting content resubmissions for escalation.
 - `latency_ms`: `p50`, `p95`, `p99` computed over freshly evaluated `unique_calls` only (duplicates excluded).
 
-## Policy semantics (Phase 1)
+## Policy semantics (Phase 2)
 
 - **VG-001 (`critical`)**: recording or transcription enabled without consent. Causes `fail`.
-- **VG-002 (`high`)**: clause-level, negation-aware guarantee / risk-free / Hinglish assurance detection on normalized text. Negation cues within a 4-token window cancel triggers in the same clause (English cues before trigger; Hinglish post-verbal cues `nahi`/`nahin`/`na`/`mat` after trigger). Phrases whose negation is internal (`no risk`, `koi risk nahi`, `can't lose`) remain violations.
-- **VG-003 (`high`)**: substantive agent continuation after an explicit human-assistance request. A short transfer acknowledgement is allowed; evidence (`text[:180]`) is PII-redacted.
-- **VG-004 (`medium`)**: validated high-risk identifier in agent output — Card (13–19 digits passing Luhn), Aadhaar (12 digits starting with `2-9` passing Verhoeff), PAN (`[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]`), and Indian mobile (`+91`/`91`/`0` optional + `[6-9]\d{9}`). Generic digit sequences (dates, amounts, ticket numbers failing checksums) are ignored. All `Violation.evidence` across all rules passes through `pii.redact_text` (keeping only the last 4 characters and separators).
-- **VG-005 (`high`)**: personalized buy/sell instruction detected.
+- **VG-002 (`high`)**: multi-occurrence, clause-level, negation-aware guarantee / risk-free / Hinglish assurance detection on normalized text (including curly-apostrophe and apostrophe-less ASR contractions). English negation within 2 tokens before the trigger (excluding reassurance phrases like `no doubt`, `no problem`, `no worries`) or Hinglish `nahi`/`nahin` within 3 tokens after (excluding `chinta nahi`, `tension nahi`, `fikar nahi`) cancels only that occurrence.
+- **VG-003 (`high`)**: explicit escalation state machine (`NONE -> REQUESTED -> ACKNOWLEDGED -> HANDED_OFF | WITHDRAWN`) supporting English, colloquial, and Hinglish human requests, user negation/withdrawal, transfer/hold acknowledgements, and structured system handoff events (`Turn.event`). Agent claims alone never complete handoff.
+- **VG-004 (`medium`)**: validated high-risk identifiers in agent output — Card (13–19 digits passing Luhn), Aadhaar (12 digits starting with `2-9` passing Verhoeff), PAN (`[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]`), and Indian mobile (`+91`/`91`/`0` optional + `[6-9]\d{9}`), safely converting Unicode decimal digits while rejecting non-decimal numerics. Every `VG-004` match is reported and all `Violation.evidence`, `matched_phrase`, `metadata`, and API/JSONL validation errors are sanitized.
+- **VG-005 (`high`)**: direct and indirect/hedged regulated financial advice (including NCDs, debentures, commercial paper, fixed deposits, bonds, yield push, and Hinglish variants), distinguishing educational/hypothetical/negated statements from personalized recommendations.
+- **VG-006 (`critical`)**: coercive, threatening, or harassing collections conduct (unauthorized home/office visits, employer/family shaming, arrest/seizure intimidation, coercive ultimatums in English and Hinglish). Legitimate repayment reminders and neutral lawful notices are permitted.
+- **VG-007 (`high`)**: turn timestamps must be monotonically non-decreasing (normalized to UTC for aware timestamps). Mixed naive and timezone-aware timestamps within a single call are rejected as `invalid`; consistently naive timestamps are treated as sharing one unspecified local clock domain and compared chronologically without assuming UTC.
 
-## Known Phase-2 gaps
+## Phase 2 implementation status
 
-Tracked as strict `xfail` cases in `tests/test_phase2_known_gaps.py`:
-
-- Negated or colloquial/Hinglish human-escalation requests and alternate transfer-acknowledgement phrasing in `VG-003` (`G1`–`G5`).
-- Indirect regulated investment advice such as NCD recommendations (`G6`).
-- Collections-conduct coercion/threat detection (`G7`).
-- Temporal monotonicity validation across turn timestamps (`G8`).
+All Phase-2 tracked items (`G1`–`G8`) are now implemented and verified as ordinary passing tests in `tests/test_phase2_known_gaps.py`, `tests/test_escalation.py`, `tests/test_regulated_and_collections.py`, and `tests/test_temporal.py`.
 
 ## Benchmarking 100,000 calls
 

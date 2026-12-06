@@ -121,3 +121,52 @@ def test_api_422_does_not_leak_raw_pii():
     assert malformed.status_code == 422
     for secret in secrets:
         assert secret not in malformed.text
+
+
+def test_h1_metadata_keys_with_pii_do_not_leak_in_api_or_jsonl_report(tmp_path: Path):
+    client = TestClient(app)
+    secrets = [
+        "ABCPE1234F",
+        "4111111111111111",
+        "2345 6789 0124",
+        "+91 98765 43210",
+    ]
+    for idx, secret in enumerate(secrets):
+        resp = client.post(
+            "/evaluate",
+            json={
+                "call_id": f"meta-api-{idx}",
+                "consent_obtained": True,
+                "turns": [{"speaker": "agent", "text": "Hello"}],
+                "metadata": {secret: [1]},
+            },
+        )
+        assert resp.status_code == 422
+        assert "<key>" in resp.text
+        for s in secrets:
+            assert s not in resp.text
+
+    inp = tmp_path / "meta_pii.jsonl"
+    out = tmp_path / "meta_report.json"
+    lines = [
+        json.dumps(
+            {
+                "call_id": f"meta-jsonl-{idx}",
+                "consent_obtained": True,
+                "turns": [{"speaker": "agent", "text": "Hello"}],
+                "metadata": {secret: [1]},
+            }
+        )
+        for idx, secret in enumerate(secrets)
+    ]
+    inp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rc = asyncio.run(run(str(inp), str(out), concurrency=2))
+    assert rc == 0
+    report_text = out.read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    assert report["summary"]["invalid"] == len(secrets)
+    for r in report["results"]:
+        assert r["status"] == "invalid"
+        assert "metadata.<key>" in (r["error"] or "")
+    for secret in secrets:
+        assert secret not in report_text

@@ -6,7 +6,4 @@ __pycache__/
 report.json
 data/benchmark_calls.jsonl
 *.egg-info/
-
-benchmarks/benchmark_report.json
-
 benchmarks/benchmark_report.json

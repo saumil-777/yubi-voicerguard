@@ -157,3 +157,44 @@ def test_cached_result_isolated_from_caller_mutation():
         assert dup.ignored_fields == []
 
     asyncio.run(scenario())
+
+
+def test_h2_conflict_preserves_violations_and_counts_critical_findings():
+    clean = _make_call("k", consent_obtained=True)
+    violating_conflict = _make_call(
+        "k",
+        consent_obtained=False,
+        recording_enabled=True,
+        turns=[{"speaker": "agent", "text": "This is guaranteed."}],
+    )
+    engine = EvaluationEngine()
+    results = asyncio.run(engine.evaluate_batch([clean, violating_conflict], concurrency=1))
+    orig, conf = results[0], results[1]
+
+    assert orig.status == "pass"
+    assert orig.violations == []
+    assert conf.status == "conflict"
+    rule_ids = {v.rule_id for v in conf.violations}
+    assert {"VG-001", "VG-002"} <= rule_ids
+
+    # Original cached call remains unchanged when resubmitted identically
+    dup_after = asyncio.run(engine.evaluate(clean))
+    assert dup_after.status == "pass"
+    assert dup_after.violations == []
+    assert dup_after.duplicate_of == "k"
+
+    summary = summarize(results + [dup_after])
+    assert summary["records_total"] == 3
+    assert summary["unique_calls"] == 1
+    assert summary["duplicates"] == 1
+    assert summary["conflicts"] == 1
+    assert summary["critical_findings"] == 1
+    assert summary["severity_counts"].get("critical") == 1
+    assert summary["conflict_violation_count"] == 2
+    assert summary["records_total"] == (
+        summary["unique_calls"]
+        + summary["duplicates"]
+        + summary["conflicts"]
+        + summary["invalid"]
+        + summary["errors"]
+    )

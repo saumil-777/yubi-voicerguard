@@ -6,10 +6,23 @@ import time
 from collections.abc import Iterable
 
 from .hashing import content_hash
-from .models import Conversation, EvaluationResult
+from .models import Conversation, EvaluationResult, Violation, is_aware_datetime
 from .policies import POLICY_VERSION, evaluate_policies
 
 logger = logging.getLogger("voiceguard")
+
+
+def _has_mixed_timestamp_awareness(call: Conversation) -> bool:
+    seen_aware: bool | None = None
+    for turn in call.turns:
+        if turn.timestamp is None:
+            continue
+        aware = is_aware_datetime(turn.timestamp)
+        if seen_aware is None:
+            seen_aware = aware
+        elif aware != seen_aware:
+            return True
+    return False
 
 
 class EvaluationEngine:
@@ -55,6 +68,7 @@ class EvaluationEngine:
         chash: str,
         orig_hash: str,
         started: float,
+        violations: list[Violation],
     ) -> EvaluationResult:
         return EvaluationResult(
             record_index=rec_idx,
@@ -62,7 +76,7 @@ class EvaluationEngine:
             status="conflict",
             content_hash=chash,
             policy_version=POLICY_VERSION,
-            violations=[],
+            violations=violations,
             duration_ms=(time.perf_counter() - started) * 1000,
             conflicting_hash=chash,
             original_hash=orig_hash,
@@ -76,6 +90,20 @@ class EvaluationEngine:
             else (call._record_index if call._record_index is not None else 1)
         )
         started = time.perf_counter()
+
+        if _has_mixed_timestamp_awareness(call):
+            return EvaluationResult(
+                record_index=rec_idx,
+                call_id=call.call_id,
+                status="invalid",
+                content_hash=None,
+                policy_version=POLICY_VERSION,
+                violations=[],
+                duration_ms=(time.perf_counter() - started) * 1000,
+                error="Mixed naive and timezone-aware timestamps are not allowed.",
+                ignored_fields=list(call.ignored_fields),
+            )
+
         try:
             chash = content_hash(call)
         except Exception as exc:
@@ -104,7 +132,6 @@ class EvaluationEngine:
                 orig_hash, cached = existing
                 if orig_hash == chash:
                     return self._duplicate_result(cached, rec_idx, call.ignored_fields)
-                return self._conflict_result(call, rec_idx, chash, orig_hash, started)
 
         try:
             violations = evaluate_policies(call)
@@ -149,7 +176,7 @@ class EvaluationEngine:
                 orig_hash, cached = existing
                 if orig_hash == chash:
                     return self._duplicate_result(cached, rec_idx, call.ignored_fields)
-                return self._conflict_result(call, rec_idx, chash, orig_hash, started)
+                return self._conflict_result(call, rec_idx, chash, orig_hash, started, violations)
             # Store an isolated snapshot so caller mutations cannot corrupt the cache.
             self._seen[call.call_id] = (chash, self._clone_result(result))
             return result

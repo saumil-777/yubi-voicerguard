@@ -30,11 +30,11 @@ _VERHOEFF_P = (
     (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
 )
 
-_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
-_AADHAAR_RE = re.compile(r"(?<!\d)[2-9](?:[ -]?\d){11}(?!\d)")
-_PAN_RE = re.compile(r"(?<![a-z0-9])[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z](?![a-z0-9])")
-_MOBILE_RE = re.compile(r"(?<![a-z0-9+])(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?![a-z0-9])")
-_ANY_DIGIT_RE = re.compile(r"\d")
+_CARD_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)", re.ASCII)
+_AADHAAR_RE = re.compile(r"(?<!\d)[2-9](?:[ -]?\d){11}(?!\d)", re.ASCII)
+_PAN_RE = re.compile(r"(?<![a-z0-9])[a-z]{3}[pchfatbljg][a-z]\d{4}[a-z](?![a-z0-9])", re.ASCII)
+_MOBILE_RE = re.compile(r"(?<![a-z0-9+])(?:\+?91[ -]?|0)?[6-9](?:[ -]?\d){9}(?![a-z0-9])", re.ASCII)
+_ANY_DIGIT_RE = re.compile(r"\d", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -45,12 +45,29 @@ class PIIMatch:
     raw: str
 
 
+def _to_ascii_decimal_digits(value: str) -> str | None:
+    """Convert Unicode decimal digits to ASCII '0'..'9', returning None on non-decimal chars."""
+    if not value:
+        return None
+    out: list[str] = []
+    for ch in value:
+        if "0" <= ch <= "9":
+            out.append(ch)
+        else:
+            dec = unicodedata.decimal(ch, None)
+            if dec is None:
+                return None
+            out.append(chr(48 + dec))
+    return "".join(out)
+
+
 def is_valid_luhn(digits: str) -> bool:
-    if not digits.isdigit():
+    ascii_digits = _to_ascii_decimal_digits(digits)
+    if not ascii_digits:
         return False
     total = 0
-    parity = len(digits) % 2
-    for idx, ch in enumerate(digits):
+    parity = len(ascii_digits) % 2
+    for idx, ch in enumerate(ascii_digits):
         d = ord(ch) - 48
         if idx % 2 == parity:
             d *= 2
@@ -61,16 +78,25 @@ def is_valid_luhn(digits: str) -> bool:
 
 
 def is_valid_verhoeff(digits: str) -> bool:
-    if not digits.isdigit():
+    ascii_digits = _to_ascii_decimal_digits(digits)
+    if not ascii_digits:
         return False
     c = 0
-    for idx, ch in enumerate(reversed(digits)):
+    for idx, ch in enumerate(reversed(ascii_digits)):
         c = _VERHOEFF_D[c][_VERHOEFF_P[idx % 8][ord(ch) - 48]]
     return c == 0
 
 
 def _digits_only(value: str) -> str:
-    return "".join(ch for ch in value if ch.isdigit())
+    out: list[str] = []
+    for ch in value:
+        if "0" <= ch <= "9":
+            out.append(ch)
+        else:
+            dec = unicodedata.decimal(ch, None)
+            if dec is not None:
+                out.append(chr(48 + dec))
+    return "".join(out)
 
 
 def is_valid_pan(value: str) -> bool:
@@ -90,12 +116,32 @@ def _normalize_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
     norm_chars: list[str] = []
     spans: list[tuple[int, int]] = []
     in_space = True
-    last_space_end = 0
 
     for orig_idx, ch in enumerate(text):
+        if not ch.isascii():
+            dec = unicodedata.decimal(ch, None)
+            if dec is not None:
+                norm_chars.append(chr(48 + dec))
+                spans.append((orig_idx, orig_idx + 1))
+                in_space = False
+                continue
+            if unicodedata.numeric(ch, None) is not None:
+                # Non-decimal numeric characters (e.g. superscripts, fractions, Roman numerals)
+                # must not be NFKC-expanded into ASCII decimal digits for PII validation.
+                norm_chars.append(ch)
+                spans.append((orig_idx, orig_idx + 1))
+                in_space = False
+                continue
+
         nfkc = unicodedata.normalize("NFKC", ch)
         for sub in nfkc:
             if unicodedata.category(sub) == "Cf":
+                continue
+            dec = unicodedata.decimal(sub, None)
+            if dec is not None:
+                norm_chars.append(chr(48 + dec))
+                spans.append((orig_idx, orig_idx + 1))
+                in_space = False
                 continue
             mapped = CONFUSABLES.get(sub, sub).casefold()
             for out_ch in mapped:
@@ -107,7 +153,6 @@ def _normalize_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
                     elif in_space and spans and norm_chars[-1] == " ":
                         prev_start, _ = spans[-1]
                         spans[-1] = (prev_start, orig_idx + 1)
-                    last_space_end = orig_idx + 1
                 else:
                     norm_chars.append(out_ch)
                     spans.append((orig_idx, orig_idx + 1))
@@ -117,7 +162,6 @@ def _normalize_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
         norm_chars.pop()
         spans.pop()
 
-    _ = last_space_end
     return "".join(norm_chars), spans
 
 
@@ -132,8 +176,6 @@ def detect_pii(text: str) -> list[PIIMatch]:
     if text.isascii():
         if not _ANY_DIGIT_RE.search(text):
             return []
-        # Normalize whitespace runs only if needed; fast path scans lowercased ASCII directly
-        # when there are no consecutive/non-space whitespaces.
         if "  " not in text and "\t" not in text and "\n" not in text and "\r" not in text:
             norm_text = text.lower()
             spans = None
@@ -193,3 +235,20 @@ def redact_text(text: str) -> str:
         cursor = m.end
     out.append(text[cursor:])
     return "".join(out)
+
+
+def sanitize_error_loc(loc: tuple | list) -> list[str]:
+    """Sanitize validation error location paths, masking all components below 'metadata'."""
+    out: list[str] = []
+    below_metadata = False
+    for part in loc:
+        if below_metadata:
+            out.append("<key>")
+            continue
+        text = str(part)
+        if text == "metadata":
+            out.append(text)
+            below_metadata = True
+        else:
+            out.append(redact_text(text))
+    return out
