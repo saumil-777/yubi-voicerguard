@@ -56,6 +56,8 @@ class Conversation(BaseModel):
     _ignored_fields: list[str] = PrivateAttr(default_factory=list)
     _ignored_fields_count: int = PrivateAttr(default=0)
     _record_index: int | None = PrivateAttr(default=None)
+    _was_adapted: bool = PrivateAttr(default=False)
+    _dropped_empty_turns: int = PrivateAttr(default=0)
 
     @field_validator("call_id", "account_id", mode="before")
     @classmethod
@@ -156,6 +158,8 @@ class EvaluationResult(BaseModel):
     error: str | None = None
     ignored_fields: list[str] = Field(default_factory=list)
     ignored_fields_count: int = 0
+    _was_adapted: bool = PrivateAttr(default=False)
+    _dropped_empty_turns: int = PrivateAttr(default=0)
 
     @field_validator("call_id", "duplicate_of")
     @classmethod

@@ -41,6 +41,8 @@ class EvaluationEngine:
         duplicate_of: str | None = None,
         ignored_fields: list[str] | None = None,
         ignored_fields_count: int | None = None,
+        was_adapted: bool = False,
+        dropped_empty_turns: int = 0,
     ) -> EvaluationResult:
         """Create an isolated EvaluationResult copy without generic copy.deepcopy overhead."""
         updates: dict[str, object] = {
@@ -53,7 +55,10 @@ class EvaluationEngine:
             updates["record_index"] = rec_idx
         if duplicate_of is not None:
             updates["duplicate_of"] = duplicate_of
-        return source.model_copy(update=updates)
+        cloned = source.model_copy(update=updates)
+        cloned._was_adapted = was_adapted
+        cloned._dropped_empty_turns = dropped_empty_turns
+        return cloned
 
     def _duplicate_result(
         self,
@@ -61,6 +66,8 @@ class EvaluationEngine:
         rec_idx: int,
         ignored_fields: list[str],
         ignored_fields_count: int,
+        was_adapted: bool,
+        dropped_empty_turns: int,
     ) -> EvaluationResult:
         return self._clone_result(
             cached,
@@ -68,6 +75,8 @@ class EvaluationEngine:
             duplicate_of=cached.call_id,
             ignored_fields=ignored_fields,
             ignored_fields_count=ignored_fields_count,
+            was_adapted=was_adapted,
+            dropped_empty_turns=dropped_empty_turns,
         )
 
     def _conflict_result(
@@ -79,7 +88,7 @@ class EvaluationEngine:
         started: float,
         violations: list[Violation],
     ) -> EvaluationResult:
-        return EvaluationResult(
+        res = EvaluationResult(
             record_index=rec_idx,
             call_id=safe_id(call.call_id),
             call_id_ref=call_id_ref(call.call_id),
@@ -93,6 +102,9 @@ class EvaluationEngine:
             ignored_fields=list(call.ignored_fields),
             ignored_fields_count=call.ignored_fields_count,
         )
+        res._was_adapted = call._was_adapted
+        res._dropped_empty_turns = call._dropped_empty_turns
+        return res
 
     async def evaluate(self, call: Conversation, record_index: int | None = None) -> EvaluationResult:
         rec_idx = (
@@ -105,7 +117,7 @@ class EvaluationEngine:
         id_ref = call_id_ref(call.call_id)
 
         if _has_mixed_timestamp_awareness(call):
-            return EvaluationResult(
+            res = EvaluationResult(
                 record_index=rec_idx,
                 call_id=masked_id,
                 call_id_ref=id_ref,
@@ -118,6 +130,9 @@ class EvaluationEngine:
                 ignored_fields=list(call.ignored_fields),
                 ignored_fields_count=call.ignored_fields_count,
             )
+            res._was_adapted = call._was_adapted
+            res._dropped_empty_turns = call._dropped_empty_turns
+            return res
 
         try:
             chash = content_hash(call)
@@ -130,7 +145,7 @@ class EvaluationEngine:
                 rec_idx,
                 err_type,
             )
-            return EvaluationResult(
+            res = EvaluationResult(
                 record_index=rec_idx,
                 call_id=masked_id,
                 call_id_ref=id_ref,
@@ -143,6 +158,9 @@ class EvaluationEngine:
                 ignored_fields=list(call.ignored_fields),
                 ignored_fields_count=call.ignored_fields_count,
             )
+            res._was_adapted = call._was_adapted
+            res._dropped_empty_turns = call._dropped_empty_turns
+            return res
 
         async with self._lock:
             existing = self._seen.get(call.call_id)
@@ -150,7 +168,12 @@ class EvaluationEngine:
                 orig_hash, cached = existing
                 if orig_hash == chash:
                     return self._duplicate_result(
-                        cached, rec_idx, call.ignored_fields, call.ignored_fields_count
+                        cached,
+                        rec_idx,
+                        call.ignored_fields,
+                        call.ignored_fields_count,
+                        call._was_adapted,
+                        call._dropped_empty_turns,
                     )
 
         try:
@@ -166,7 +189,7 @@ class EvaluationEngine:
                 err_type,
                 err_rule,
             )
-            return EvaluationResult(
+            res = EvaluationResult(
                 record_index=rec_idx,
                 call_id=masked_id,
                 call_id_ref=id_ref,
@@ -180,6 +203,9 @@ class EvaluationEngine:
                 ignored_fields=list(call.ignored_fields),
                 ignored_fields_count=call.ignored_fields_count,
             )
+            res._was_adapted = call._was_adapted
+            res._dropped_empty_turns = call._dropped_empty_turns
+            return res
 
         critical = any(v.severity == "critical" for v in violations)
         status = "fail" if critical else ("review" if violations else "pass")
@@ -195,13 +221,20 @@ class EvaluationEngine:
             ignored_fields=list(call.ignored_fields),
             ignored_fields_count=call.ignored_fields_count,
         )
+        result._was_adapted = call._was_adapted
+        result._dropped_empty_turns = call._dropped_empty_turns
         async with self._lock:
             existing = self._seen.get(call.call_id)
             if existing is not None:
                 orig_hash, cached = existing
                 if orig_hash == chash:
                     return self._duplicate_result(
-                        cached, rec_idx, call.ignored_fields, call.ignored_fields_count
+                        cached,
+                        rec_idx,
+                        call.ignored_fields,
+                        call.ignored_fields_count,
+                        call._was_adapted,
+                        call._dropped_empty_turns,
                     )
                 return self._conflict_result(call, rec_idx, chash, orig_hash, started, violations)
             # Store an isolated snapshot so caller mutations cannot corrupt the cache.

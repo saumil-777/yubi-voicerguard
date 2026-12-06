@@ -15,6 +15,8 @@ def summarize(results: list[EvaluationResult]) -> dict:
     errors = 0
     conflict_call_ids: list[str] = []
     seen_conflict_keys: set[tuple[str | None, str | None]] = set()
+    adapted_records = 0
+    dropped_empty_turns = 0
 
     unique_statuses: Counter[str] = Counter()
     severities: Counter[str] = Counter()
@@ -22,6 +24,9 @@ def summarize(results: list[EvaluationResult]) -> dict:
     fresh_latencies: list[float] = []
 
     for r in results:
+        if getattr(r, "_was_adapted", False):
+            adapted_records += 1
+        dropped_empty_turns += getattr(r, "_dropped_empty_turns", 0)
         if r.status == "invalid":
             invalid += 1
         elif r.status == "error":
@@ -72,6 +77,8 @@ def summarize(results: list[EvaluationResult]) -> dict:
         "conflict_severity_counts": dict(conflict_severities),
         "compliance_rate": round(pass_count / unique_calls, 4) if unique_calls else 0.0,
         "conflict_call_ids": conflict_call_ids,
+        "adapted_records": adapted_records,
+        "dropped_empty_turns": dropped_empty_turns,
         "latency_ms": {
             "p50": round(percentile(0.50), 4),
             "p95": round(percentile(0.95), 4),

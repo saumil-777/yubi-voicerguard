@@ -28,7 +28,8 @@ make dashboard  # Streamlit dashboard; run after make run
 
 ## Architecture / execution flow
 
-1. `io.py` reads every non-blank JSONL line in order (handling a leading UTF-8 BOM on line 1 via `utf-8-sig` and isolating per-line `UnicodeDecodeError`, malformed JSON, and schema-invalid rows as `invalid` results without raw content or metadata keys).
+1. `adapters.py` deterministically normalizes common input field/speaker/flag/transcript aliases (`adapt_record`) before strict schema validation without mutating raw inputs.
+2. `io.py` reads every non-blank JSONL line in order (handling a leading UTF-8 BOM on line 1 via `utf-8-sig` and isolating per-line `UnicodeDecodeError`, malformed JSON, and schema-invalid rows as `invalid` results without raw content or metadata keys).
 2. `models.py` validates each call and turn (stripping `call_id` and `account_id`, rejecting mixed naive/timezone-aware timestamps, tolerating and recording unknown extra field names in `ignored_fields`), and enforces PII redaction on `Violation.evidence`, `matched_phrase`, and `metadata`.
 3. `normalize.py` canonicalizes text (`NFKC` -> strip Unicode `Cf` format chars -> fold explicit Cyrillic/Greek confusables and curly apostrophes `’`/`‘`/`ʼ`/`＇` -> `casefold` -> collapse whitespace) without mutating original turn text.
 4. `hashing.py` computes a canonical SHA-256 `content_hash` over `call_id`, capture/consent flags, `account_id`, and normalized turns (with timezone-aware timestamps normalized to UTC; consistently naive timestamps preserved as-is; `metadata` and ignored unknown fields excluded).
@@ -56,6 +57,16 @@ Summary fields in `metrics.summarize`:
 - `compliance_rate`: `pass / unique_calls` (rounded to 4 decimal places; `0.0` when `unique_calls == 0`).
 - `conflict_call_ids`: list of `call_id` values with conflicting content resubmissions for escalation.
 - `latency_ms`: `p50`, `p95`, `p99` computed over freshly evaluated `unique_calls` only (duplicates excluded).
+
+## Input formats
+
+Before `Conversation` validation, `adapters.adapt_record` deterministically maps supported aliases without relaxing schema invariants:
+
+- **Call ID**: `call_id`, `conversation_id`, `session_id`, `id`, `callId` (conflicting values are passed through unchanged and fail validation).
+- **Turns**: `turns`, `transcript`, `messages`, `conversation`, `utterances` as a list of turn dicts or a line-delimited string transcript (`"Speaker: text"` / `"Speaker - text"`). Empty/whitespace-only turns are dropped and counted in `dropped_empty_turns`.
+- **Turn fields**: `text`/`content`/`message`/`utterance`, `speaker`/`role`/`from`/`party`, `timestamp`/`ts`/`time`/`start_time`/`created_at`.
+- **Speakers**: `user` (`customer`, `caller`, `borrower`, `client`, `human`, `cx`), `agent` (`assistant`, `bot`, `ai`, `voice_agent`, `voiceagent`, `model`), `system` (`ivr`, `platform`). Unknown speakers fail validation.
+- **Flags**: `consent_obtained`/`consent`/`recording_consent`, `recording_enabled`/`recording`, `transcription_enabled`/`transcription` accept booleans, `0`/`1`, and `"true"`/`"false"`/`"yes"`/`"no"`/`"1"`/`"0"`.
 
 ## Policy semantics (Phase 2)
 

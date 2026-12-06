@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .adapters import adapt_record_with_stats
 from .models import Conversation, EvaluationResult
 from .pii import call_id_ref, redact_text, safe_id, sanitize_error_loc
 from .policies import POLICY_VERSION
@@ -33,7 +34,7 @@ def _recover_call_id(raw: dict) -> str | None:
 
 
 def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
-    """Load every non-blank JSONL line in order, isolating malformed rows and bad UTF-8 as invalid results."""
+    """Load every non-blank JSONL line in order, adapting aliases and isolating invalid rows."""
     records: list[Conversation | EvaluationResult] = []
     with Path(path).open("rb") as f:
         for line_no, raw_bytes in enumerate(f, 1):
@@ -92,24 +93,28 @@ def load_jsonl(path: str | Path) -> list[Conversation | EvaluationResult]:
                 )
                 continue
 
+            canonical, was_adapted, dropped_empty_turns = adapt_record_with_stats(raw)
             try:
-                call = Conversation.model_validate(raw)
+                call = Conversation.model_validate(canonical)
                 call._record_index = line_no
+                call._was_adapted = was_adapted
+                call._dropped_empty_turns = dropped_empty_turns
                 records.append(call)
             except ValidationError as exc:
-                raw_cid = _extract_raw_call_id(raw)
-                records.append(
-                    EvaluationResult(
-                        record_index=line_no,
-                        line=line_no,
-                        call_id=safe_id(raw_cid),
-                        call_id_ref=call_id_ref(raw_cid),
-                        status="invalid",
-                        content_hash=None,
-                        policy_version=POLICY_VERSION,
-                        error=_short_validation_error(exc),
-                    )
+                raw_cid = _extract_raw_call_id(canonical)
+                invalid_res = EvaluationResult(
+                    record_index=line_no,
+                    line=line_no,
+                    call_id=safe_id(raw_cid),
+                    call_id_ref=call_id_ref(raw_cid),
+                    status="invalid",
+                    content_hash=None,
+                    policy_version=POLICY_VERSION,
+                    error=_short_validation_error(exc),
                 )
+                invalid_res._was_adapted = was_adapted
+                invalid_res._dropped_empty_turns = dropped_empty_turns
+                records.append(invalid_res)
     return records
 
 
