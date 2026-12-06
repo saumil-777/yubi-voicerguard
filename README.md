@@ -4,14 +4,21 @@ A deterministic, auditable starter platform for evaluating AI voice-agent conver
 
 ## Quick start
 
-Python 3.12 is recommended (`requires-python = ">=3.12,<3.14"`).
+Python 3.12+ is recommended (`requires-python = ">=3.12,<3.14"`). `pyproject.toml` and `requirements.lock` exact-pin all direct Python dependencies (transitive sub-dependencies are not separately locked cross-platform); `frontend/package-lock.json` locks all npm dependencies.
+
+One-command end-to-end install + sample evaluation (completes in well under 3 minutes):
 
 ```bash
-python -m pip install -e '.[test]'
-make run
+# Linux/macOS
+python -m pip install -e ".[test]" && python -m voiceguard.cli --input data/sample_calls.jsonl --output report.json
 ```
 
-The single evaluation command is `make run` (or `python -m voiceguard.cli --input data/sample_calls.jsonl --output report.json`). It evaluates the included sample dataset and writes `report.json`. The Docker routine is:
+```powershell
+# Windows PowerShell (inside .venv)
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"; if ($?) { .\.venv\Scripts\python.exe -m voiceguard.cli --input data/sample_calls.jsonl --output report.json }
+```
+
+The single evaluation command is `make run` (or `python -m voiceguard.cli --input data/sample_calls.jsonl --output report.json`), which evaluates `data/sample_calls.jsonl` and writes `report.json`. The Docker routine is:
 
 ```bash
 docker build -t voiceguard:0.1.0 .

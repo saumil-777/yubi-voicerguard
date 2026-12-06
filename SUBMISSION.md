@@ -3,7 +3,8 @@
 **Candidate Name:** Saumil Singhal
 **Institution & Roll Identifier:** VIT Bhopal | 23BAI11005
 **GitHub Repository Link:** https://github.com/saumil-777/yubi-voicerguard
-**Branch:** `phase-3b-temporal-invariants` (Phase 3B backend commit: `ce5827cafaf98de44186c339eb24eed7c7055f74`)
+**Branch:** `phase-3b-temporal-invariants`
+**Target Commit Hash:** `be4d4eaf77a9a31cd986f9272a45c8f7236e4ce7` (latest pushed implementation commit; a subsequent documentation commit changes HEAD, so the final frozen SHA is supplied externally after the final commit)
 
 ## 1. Problem Definition
 
